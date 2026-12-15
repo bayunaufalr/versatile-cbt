@@ -1,0 +1,47 @@
+{
+  "format": "versatile-cbt-exam",
+  "version": 1,
+  "examId": "contoh-ujian-001",
+  "title": "Latihan Informatika",
+  "subject": "Informatika",
+  "className": "XI",
+  "durationMinutes": 30,
+  "instructions": "Baca soal dengan teliti dan pilih satu jawaban paling tepat.",
+  "internalCode": "",
+  "createdAt": "2026-11-26T08:00:00+07:00",
+  "questions": [
+    {
+      "id": "q001",
+      "prompt": "Apa kepanjangan dari CPU?",
+      "choices": {
+        "A": "Central Processing Unit",
+        "B": "Computer Personal Unit",
+        "C": "Central Program Utility",
+        "D": "Control Processing User",
+        "E": "Computer Processing Utility"
+      }
+    },
+    {
+      "id": "q002",
+      "prompt": "Manakah perangkat yang digunakan untuk memasukkan data ke komputer?",
+      "choices": {
+        "A": "Monitor",
+        "B": "Speaker",
+        "C": "Keyboard",
+        "D": "Proyektor",
+        "E": "Printer"
+      }
+    },
+    {
+      "id": "q003",
+      "prompt": "Protokol yang umum digunakan untuk membuka halaman web adalah ...",
+      "choices": {
+        "A": "FTP",
+        "B": "HTTP",
+        "C": "SMTP",
+        "D": "SSH",
+        "E": "SNMP"
+      }
+    }
+  ]
+}

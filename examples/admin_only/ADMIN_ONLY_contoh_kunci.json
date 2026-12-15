@@ -1,0 +1,12 @@
+{
+  "format": "versatile-cbt-answer-key",
+  "version": 1,
+  "examId": "contoh-ujian-001",
+  "examTitle": "Latihan Informatika",
+  "createdAt": "2026-11-26T08:00:00+07:00",
+  "answers": {
+    "q001": "A",
+    "q002": "C",
+    "q003": "B"
+  }
+}

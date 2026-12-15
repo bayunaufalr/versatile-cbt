@@ -1,0 +1,99 @@
+{
+  "title": "Contoh Bank Soal Versatile CBT",
+  "subject": "Informatika",
+  "className": "XII",
+  "instructions": "Jawab seluruh soal.",
+  "use_irt": false,
+  "questions": [
+    {
+      "type": "single_choice",
+      "prompt": "Apa kepanjangan CPU?",
+      "options": {
+        "A": "Central Processing Unit",
+        "B": "Computer Personal Unit"
+      },
+      "correct_answer": "A",
+      "points": 1,
+      "explanation": "CPU adalah Central Processing Unit."
+    },
+    {
+      "type": "multiple_choice",
+      "prompt": "Pilih protokol yang digunakan untuk web aman.",
+      "options": {
+        "A": "HTTPS",
+        "B": "FTP",
+        "C": "SSH",
+        "D": "HTTP"
+      },
+      "correct_options": [
+        "A",
+        "D"
+      ],
+      "grading_mode": "partial",
+      "points": 2
+    },
+    {
+      "type": "true_false",
+      "prompt": "Tentukan benar atau salah setiap pernyataan.",
+      "statements": [
+        {
+          "id": "s1",
+          "text": "RAM bersifat volatil."
+        },
+        {
+          "id": "s2",
+          "text": "ROM umumnya non-volatil."
+        }
+      ],
+      "correct_answers": {
+        "s1": true,
+        "s2": true
+      },
+      "grading_mode": "all_or_nothing",
+      "points": 2
+    },
+    {
+      "type": "matching",
+      "prompt": "Jodohkan komponen dengan fungsinya.",
+      "left_items": [
+        {
+          "id": "l1",
+          "text": "CPU"
+        },
+        {
+          "id": "l2",
+          "text": "RAM"
+        }
+      ],
+      "right_items": [
+        {
+          "id": "r1",
+          "text": "Pemroses instruksi"
+        },
+        {
+          "id": "r2",
+          "text": "Penyimpanan sementara"
+        }
+      ],
+      "correct_pairs": {
+        "l1": "r1",
+        "l2": "r2"
+      },
+      "grading_mode": "partial",
+      "points": 2
+    },
+    {
+      "type": "short_answer",
+      "prompt": "Tuliskan kepanjangan RAM.",
+      "accepted_answers": [
+        "Random Access Memory"
+      ],
+      "points": 2
+    },
+    {
+      "type": "essay",
+      "prompt": "Jelaskan perbedaan RAM dan ROM.",
+      "points": 5
+    }
+  ]
+}

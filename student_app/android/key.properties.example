@@ -1,0 +1,4 @@
+storeFile=app/versatile-release.jks
+storePassword=GANTI_DENGAN_PASSWORD
+keyAlias=versatile-release
+keyPassword=GANTI_DENGAN_PASSWORD

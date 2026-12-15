@@ -1,0 +1,26 @@
+# Flutter
+student_app/.dart_tool/
+student_app/build/
+student_app/.flutter-plugins
+student_app/.flutter-plugins-dependencies
+student_app/android/.gradle/
+student_app/android/local.properties
+student_app/android/key.properties
+
+# Firebase private credentials
+admin_panel/.streamlit/secrets.toml
+admin_panel/secrets/
+service-account*.json
+*-service-account*.json
+
+# Python
+admin_panel/__pycache__/
+admin_panel/.venv/
+functions/node_modules/
+.firebase/
+
+# Android release-signing material: never commit
+student_app/android/app/*.jks
+student_app/android/app/*.keystore
+*.jks
+*.keystore

@@ -1,0 +1,265 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function myProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function sameSchool(schoolCode) {
+      return signedIn() && myProfile().schoolCode == schoolCode;
+    }
+
+    function isStudent() {
+      return signedIn() && myProfile().role == 'student';
+    }
+
+    function isAdmin() {
+      return signedIn() && myProfile().role in ['admin', 'super_admin'];
+    }
+
+    function isTeacher() {
+      return signedIn() && myProfile().role == 'teacher';
+    }
+
+    function isStaff() {
+      return isAdmin() || isTeacher();
+    }
+
+    function canAccessSubject(subject) {
+      return isAdmin() || (
+        isTeacher()
+        && myProfile().subjects is list
+        && subject in myProfile().subjects
+      );
+    }
+
+    function canManageNewExam() {
+      return isStaff()
+        && request.resource.data.schoolCode == myProfile().schoolCode
+        && canAccessSubject(request.resource.data.subject);
+    }
+
+    function canManageExam(examId) {
+      let exam = get(/databases/$(database)/documents/exams/$(examId)).data;
+      return sameSchool(exam.schoolCode)
+        && isStaff()
+        && canAccessSubject(exam.subject);
+    }
+
+    function attemptData(attemptId) {
+      return get(/databases/$(database)/documents/attempts/$(attemptId)).data;
+    }
+
+    function canAccessAttempt(attemptId) {
+      let attempt = attemptData(attemptId);
+      return sameSchool(attempt.schoolCode)
+        && isStaff()
+        && canAccessSubject(attempt.subject);
+    }
+
+    function configuredMinimumDuration(examId) {
+      let exam = get(/databases/$(database)/documents/exams/$(examId)).data;
+      let configured = ('minimumDurationMinutes' in exam)
+        ? exam.minimumDurationMinutes : 70;
+      return configured < exam.durationMinutes
+        ? configured
+        : exam.durationMinutes;
+    }
+
+    match /appConfig/{configId} {
+      allow get: if configId == 'version';
+      allow list, create, update, delete: if false;
+    }
+
+    match /schools/{schoolCode} {
+      allow get: if sameSchool(schoolCode);
+      allow list: if false;
+      allow create, delete: if false;
+      allow update: if signedIn()
+        && myProfile().role == 'super_admin'
+        && myProfile().schoolCode == schoolCode
+        && request.resource.data.schoolCode == schoolCode
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'schoolName', 'shortName', 'tagline', 'logoUrl', 'isActive', 'updatedAt'
+        ]);
+    }
+
+    match /users/{userId} {
+      allow get: if signedIn() && request.auth.uid == userId;
+      allow list: if signedIn()
+        && isStaff()
+        && myProfile().schoolCode == resource.data.schoolCode
+        && (isAdmin() || canAccessSubject(resource.data.subject));
+      allow create, delete: if false;
+      allow update: if (
+          signedIn()
+          && request.auth.uid == userId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['kioskEnabled'])
+          && request.resource.data.kioskEnabled is bool
+        ) || (
+          signedIn()
+          && myProfile().role == 'admin'
+          && myProfile().schoolCode == resource.data.schoolCode
+          && request.resource.data.schoolCode == resource.data.schoolCode
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'fullName', 'email', 'studentNumber', 'className',
+            'subjects', 'avatarUrl', 'updatedAt'
+          ])
+        ) || (
+          signedIn()
+          && myProfile().role == 'super_admin'
+          && myProfile().schoolCode == resource.data.schoolCode
+          && request.resource.data.schoolCode == resource.data.schoolCode
+        );
+    }
+
+    match /exams/{examId} {
+      allow get, list: if (
+          isStudent()
+          && sameSchool(resource.data.schoolCode)
+          && resource.data.isPublished == true
+        ) || (
+          sameSchool(resource.data.schoolCode)
+          && isStaff()
+          && canAccessSubject(resource.data.subject)
+        );
+      allow create: if canManageNewExam();
+      allow update: if canManageExam(examId)
+        && request.resource.data.schoolCode == resource.data.schoolCode;
+      allow delete: if canManageExam(examId);
+
+      match /questions/{questionId} {
+        allow get, list: if (
+            isStudent()
+            && sameSchool(get(/databases/$(database)/documents/exams/$(examId)).data.schoolCode)
+            && get(/databases/$(database)/documents/exams/$(examId)).data.isPublished == true
+            && request.time >= get(/databases/$(database)/documents/exams/$(examId)).data.startsAt
+            && request.time <= get(/databases/$(database)/documents/exams/$(examId)).data.endsAt
+          ) || canManageExam(examId);
+        allow create, update, delete: if canManageExam(examId);
+      }
+
+      match /answerKeys/{questionId} {
+        allow get, list: if canManageExam(examId)
+          || (
+            isStudent()
+            && sameSchool(get(/databases/$(database)/documents/exams/$(examId)).data.schoolCode)
+            && get(/databases/$(database)/documents/exams/$(examId)).data.showAnswerKey == true
+            && request.time > get(/databases/$(database)/documents/exams/$(examId)).data.endsAt
+          );
+        allow create, update, delete: if canManageExam(examId);
+      }
+    }
+
+    match /attempts/{attemptId} {
+      allow get, list: if (
+          isStudent() && resource.data.studentId == request.auth.uid
+        ) || canAccessAttempt(attemptId);
+
+      allow create: if isStudent()
+        && request.resource.data.studentId == request.auth.uid
+        && request.resource.data.schoolCode == myProfile().schoolCode
+        && request.resource.data.status == 'in_progress'
+        && request.resource.data.startedAt == request.time
+        && request.resource.data.minimumDurationMinutes is int
+        && request.resource.data.minimumDurationMinutes == configuredMinimumDuration(request.resource.data.examId)
+        && request.resource.data.keys().hasOnly([
+          'schoolCode', 'examId', 'examTitle', 'subject', 'studentId',
+          'studentEmail', 'studentName', 'studentNumber', 'className',
+          'createdBy', 'createdByName', 'attemptNumber', 'startedAt',
+          'deadlineAt', 'minimumDurationMinutes', 'submittedAt', 'status',
+          'answers', 'showScore', 'showAnswerSummary', 'showAnswerKey', 'useIRT',
+          'totalQuestions', 'createdAt', 'updatedAt'
+        ]);
+
+      allow update: if (
+          isStudent()
+          && resource.data.studentId == request.auth.uid
+          && resource.data.status == 'in_progress'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'answers', 'updatedAt', 'status', 'submittedAt'
+          ])
+          && request.resource.data.status in ['in_progress', 'submitted']
+          && (
+            request.resource.data.status == 'in_progress'
+            || request.time >= resource.data.startedAt + duration.value(
+              ('minimumDurationMinutes' in resource.data)
+                ? resource.data.minimumDurationMinutes : 70,
+              'm'
+            )
+            || request.time >= get(/databases/$(database)/documents/exams/$(resource.data.examId)).data.endsAt
+          )
+        ) || (
+          canAccessAttempt(attemptId)
+          && resource.data.status == 'in_progress'
+          && request.resource.data.status == 'force_ended'
+          && request.resource.data.endedBy == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'endedAt', 'endedBy', 'updatedAt'
+          ])
+        );
+      allow delete: if false;
+
+      match /activity/{eventId} {
+        allow create: if (
+            isStudent()
+            && attemptData(attemptId).studentId == request.auth.uid
+            && attemptData(attemptId).status == 'in_progress'
+            && request.resource.data.attemptId == attemptId
+            && request.resource.data.eventType is string
+            && request.resource.data.keys().hasOnly([
+              'attemptId', 'eventType', 'questionId', 'questionOrdinal',
+              'durationSeconds', 'appLifecycleState', 'eventDetails', 'studentName',
+              'className', 'subject', 'examTitle', 'createdAt', 'clientAt'
+            ])
+          ) || (
+            canAccessAttempt(attemptId)
+            && request.resource.data.eventType == 'admin_force_ended'
+            && request.resource.data.adminUid == request.auth.uid
+          );
+
+        allow get, list: if canAccessAttempt(attemptId);
+        allow delete: if canAccessAttempt(attemptId);
+        allow update: if false;
+      }
+    }
+
+    match /attemptResults/{attemptId} {
+      allow get, list: if canAccessAttempt(attemptId);
+      allow create, update: if canAccessAttempt(attemptId);
+      allow delete: if canAccessAttempt(attemptId);
+    }
+
+    match /attemptStudentResults/{attemptId} {
+      allow get: if (
+          isStudent()
+          && attemptData(attemptId).studentId == request.auth.uid
+          && attemptData(attemptId).status == 'submitted'
+          && (
+            attemptData(attemptId).showScore == true
+            || attemptData(attemptId).showAnswerSummary == true
+          )
+        ) || canAccessAttempt(attemptId);
+
+      allow create: if isStudent()
+        && attemptData(attemptId).studentId == request.auth.uid
+        && attemptData(attemptId).status == 'submitted'
+        && attemptData(attemptId).showAnswerSummary == true
+        && request.resource.data.keys().hasOnly(['answerSummary', 'createdAt'])
+        && request.resource.data.answerSummary is list
+        && request.resource.data.answerSummary.size() <= 100;
+
+      allow update, delete: if canAccessAttempt(attemptId);
+      allow list: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
