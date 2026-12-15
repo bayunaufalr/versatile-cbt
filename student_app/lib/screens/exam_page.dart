@@ -6,8 +6,8 @@ import 'package:flutter/services.dart';
 import '../app_theme.dart';
 import '../services/backend_service.dart';
 import '../services/kiosk_service.dart';
-import '../widgets/question_content.dart';
 import '../widgets/question_answer_input.dart';
+import '../widgets/question_content.dart';
 import 'submitted_page.dart';
 
 class ExamPage extends StatefulWidget {
@@ -541,8 +541,6 @@ class _ExamPageState extends State<ExamPage> with WidgetsBindingObserver {
                                     childAspectRatio: 1.08,
                                   ),
                               itemBuilder: (context, index) {
-                                final questionId =
-                                    widget.questions[index]['id'] as String;
                                 final answered = _isQuestionAnswered(
                                   widget.questions[index],
                                 );

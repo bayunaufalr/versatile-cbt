@@ -626,6 +626,7 @@ class _GradePanel extends StatelessWidget {
       final manualQuestions = questions.where((q) => {'short_answer', 'essay'}.contains(q['questionType'])).toList();
 
       if (manualQuestions.isNotEmpty) {
+        if (!context.mounted) return;
         final scoreControllers = <String, TextEditingController>{};
         final feedbackControllers = <String, TextEditingController>{};
         final checked = <String, bool>{};
@@ -647,7 +648,6 @@ class _GradePanel extends StatelessWidget {
                   shrinkWrap: true,
                   children: manualQuestions.map((q) {
                     final id = q['id'].toString();
-                    final old = Map<String, dynamic>.from(manualGrades[id] ?? const {});
                     return Card(
                       color: const Color(0xFFF5F8FC),
                       elevation: 0,

@@ -424,7 +424,6 @@ Future<void> _showFullStudentLog(
                     const Text('Perkiraan lokasi: tidak dikirim oleh perangkat', style: TextStyle(fontSize: 11)),
                     const SizedBox(height: 8),
                     ...docs.asMap().entries.map((entry) {
-                      final index = entry.key;
                       final log = entry.value.data();
                       final event = log['eventType']?.toString() ?? 'unknown';
                       final risky = riskEvents.contains(event);

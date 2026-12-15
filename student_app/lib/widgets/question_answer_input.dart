@@ -298,7 +298,7 @@ class _QuestionAnswerInputState extends State<QuestionAnswerInput> {
                     ),
                     const SizedBox(height: 6),
                     DropdownButtonFormField<String>(
-                      value: rightOptions.containsKey(current) ? current : null,
+                      initialValue: rightOptions.containsKey(current) ? current : null,
                       isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'Pasangan jawaban',

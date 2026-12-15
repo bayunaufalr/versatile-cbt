@@ -255,7 +255,7 @@ class _DashboardPageState extends State<DashboardPage> {
             mainAxisSize: MainAxisSize.min,
             children: [
               DropdownButtonFormField<String>(
-                value: selectedStatus,
+                initialValue: selectedStatus,
                 isExpanded: true,
                 decoration: const InputDecoration(labelText: 'Status ujian'),
                 items: const [
@@ -270,7 +270,7 @@ class _DashboardPageState extends State<DashboardPage> {
               ),
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
-                value: subjects.contains(selectedSubject)
+                initialValue: subjects.contains(selectedSubject)
                     ? selectedSubject
                     : 'Semua mapel',
                 isExpanded: true,

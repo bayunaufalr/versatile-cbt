@@ -140,8 +140,8 @@ def main() -> int:
 
     version_payload = {
         "latestVersion": "2.3.0",
-        "latestBuildNumber": 26,
-        "releaseNotes": "Versatile CBT 2.3.0+26",
+        "latestBuildNumber": 27,
+        "releaseNotes": "Versatile CBT 2.3.0+27",
     }
     if not args.dry_run:
         target_db.collection("appConfig").document("version").set(version_payload)
