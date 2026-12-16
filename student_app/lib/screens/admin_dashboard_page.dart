@@ -25,8 +25,10 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
   bool _leaving = false;
 
   bool get _isTeacher => widget.profile['role'] == 'teacher';
-  String get _displayName =>
-      administratorDisplayName(widget.profile['full_name']?.toString());
+  String get _displayName => administratorDisplayName(
+    widget.profile['full_name']?.toString(),
+    role: widget.profile['role']?.toString(),
+  );
 
   String get _roleLabel =>
       administratorRoleLabel(widget.profile['role']?.toString());
@@ -595,13 +597,29 @@ Future<void> _showFullStudentLog(
                         ),
                       ],
                     ),
-                    const Text(
-                      'IP publik: tidak tersedia dari Firestore Spark',
-                      style: TextStyle(fontSize: 11),
+                    Text(
+                      'IP publik: ${events.firstWhere((event) => event['publicIp'] != null, orElse: () => <String, dynamic>{})['publicIp'] ?? 'Belum tersedia / belum disetujui'}',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    Text(
+                      'Perkiraan lokasi: ${events.firstWhere((event) => event['approxLocation'] != null, orElse: () => <String, dynamic>{})['approxLocation'] ?? 'Belum tersedia'}',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    Text(
+                      'ISP / jaringan: ${events.firstWhere((event) => event['isp'] != null, orElse: () => <String, dynamic>{})['isp'] ?? 'Belum tersedia'}',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    Text(
+                      'Perangkat: ${events.firstWhere((event) => event['deviceModel'] != null, orElse: () => <String, dynamic>{})['deviceManufacturer'] ?? ''} ${events.firstWhere((event) => event['deviceModel'] != null, orElse: () => <String, dynamic>{})['deviceModel'] ?? events.firstWhere((event) => event['platform'] != null, orElse: () => <String, dynamic>{})['platform'] ?? '-'}',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    Text(
+                      'Sistem operasi: ${events.firstWhere((event) => event['androidRelease'] != null, orElse: () => <String, dynamic>{})['androidRelease'] ?? events.firstWhere((event) => event['osVersion'] != null, orElse: () => <String, dynamic>{})['osVersion'] ?? '-'}',
+                      style: const TextStyle(fontSize: 11),
                     ),
                     const Text(
-                      'Perkiraan lokasi: tidak dikirim oleh perangkat',
-                      style: TextStyle(fontSize: 11),
+                      'Lokasi dari IP adalah perkiraan jaringan, bukan GPS.',
+                      style: TextStyle(fontSize: 10, color: Colors.black54),
                     ),
                     const SizedBox(height: 8),
                     ...docs.asMap().entries.map((entry) {

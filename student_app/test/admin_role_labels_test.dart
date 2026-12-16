@@ -7,6 +7,13 @@ void main() {
     expect(administratorDisplayName(null), 'Administrator');
   });
 
+  test('nama default Administrator Utama ditampilkan sesuai peran', () {
+    expect(
+      administratorDisplayName('Super Admin', role: 'platform_admin'),
+      'Administrator Utama',
+    );
+  });
+
   test('nama asli administrator tetap ditampilkan', () {
     expect(administratorDisplayName('Bayu Naufal'), 'Bayu Naufal');
   });
@@ -15,5 +22,6 @@ void main() {
     expect(administratorRoleLabel('super_admin'), 'ADMINISTRATOR');
     expect(administratorRoleLabel('admin'), 'ADMINISTRATOR');
     expect(administratorRoleLabel('teacher'), 'GURU');
+    expect(administratorRoleLabel('platform_admin'), 'ADMINISTRATOR UTAMA');
   });
 }

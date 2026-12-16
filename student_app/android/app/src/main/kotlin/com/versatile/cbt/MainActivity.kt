@@ -19,6 +19,21 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         securityChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, securityChannelName)
+        securityChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "get_device_info" -> result.success(
+                    mapOf(
+                        "manufacturer" to Build.MANUFACTURER,
+                        "model" to Build.MODEL,
+                        "device" to Build.DEVICE,
+                        "brand" to Build.BRAND,
+                        "androidRelease" to Build.VERSION.RELEASE,
+                        "sdkInt" to Build.VERSION.SDK_INT
+                    )
+                )
+                else -> result.notImplemented()
+            }
+        }
     }
 
 

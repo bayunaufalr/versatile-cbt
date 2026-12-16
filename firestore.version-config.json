@@ -1,5 +1,5 @@
 {
   "latestVersion": "2.3.0",
-  "latestBuildNumber": 30,
-  "releaseNotes": "Versatile CBT 2.3.0+30: label Administrator, pembuatan akun siswa dari APK, dan perbaikan akses pemantauan Firestore."
+  "latestBuildNumber": 35,
+  "releaseNotes": "Versatile CBT 2.3.0+35: final Flutter analyzer cleanup."
 }

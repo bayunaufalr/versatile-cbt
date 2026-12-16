@@ -9,8 +9,12 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
+    function isPlatformAdmin() {
+      return signedIn() && myProfile().role == 'platform_admin';
+    }
+
     function sameSchool(schoolCode) {
-      return signedIn() && myProfile().schoolCode == schoolCode;
+      return signedIn() && (isPlatformAdmin() || myProfile().schoolCode == schoolCode);
     }
 
     function isStudent() {
@@ -18,7 +22,7 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return signedIn() && myProfile().role in ['admin', 'super_admin'];
+      return signedIn() && myProfile().role in ['admin', 'super_admin', 'platform_admin'];
     }
 
     function isTeacher() {
@@ -39,7 +43,7 @@ service cloud.firestore {
 
     function canManageNewExam() {
       return isStaff()
-        && request.resource.data.schoolCode == myProfile().schoolCode
+        && sameSchool(request.resource.data.schoolCode)
         && canAccessSubject(request.resource.data.subject);
     }
 
@@ -56,9 +60,9 @@ service cloud.firestore {
 
     function canAccessAttemptData(attempt) {
       return signedIn()
-        && myProfile().schoolCode == attempt.schoolCode
+        && sameSchool(attempt.schoolCode)
         && (
-          myProfile().role in ['admin', 'super_admin']
+          myProfile().role in ['admin', 'super_admin', 'platform_admin']
           || (
             myProfile().role == 'teacher'
             && myProfile().subjects is list
@@ -80,6 +84,92 @@ service cloud.firestore {
         : exam.durationMinutes;
     }
 
+    function canReadClassContent(data) {
+      return sameSchool(data.schoolCode) && (
+        isAdmin()
+        || (isTeacher() && canAccessSubject(data.subject))
+        || (
+          isStudent()
+          && data.isPublished == true
+          && data.targetClasses is list
+          && myProfile().className in data.targetClasses
+        )
+      );
+    }
+
+    function canManageClassContent(data) {
+      return isStaff()
+        && sameSchool(data.schoolCode)
+        && canAccessSubject(data.subject);
+    }
+
+    function canReadDiscussionRoom(roomId) {
+      let room = get(/databases/$(database)/documents/discussionRooms/$(roomId)).data;
+      return sameSchool(room.schoolCode) && (
+        isAdmin()
+        || (isTeacher() && canAccessSubject(room.subject))
+        || (
+          isStudent()
+          && room.isActive == true
+          && room.targetClasses is list
+          && myProfile().className in room.targetClasses
+        )
+      );
+    }
+
+    function canAccessSubmission(data) {
+      return (isStudent() && data.studentId == request.auth.uid)
+        || (sameSchool(data.schoolCode) && isStaff() && canAccessSubject(data.subject));
+    }
+
+    function assignmentForSubmission(submissionId) {
+      let submission = get(/databases/$(database)/documents/assignmentSubmissions/$(submissionId)).data;
+      return get(/databases/$(database)/documents/assignments/$(submission.assignmentId)).data;
+    }
+
+    function maxAttachmentCount(assignment) {
+      return ('maxAttachments' in assignment) ? assignment.maxAttachments : 5;
+    }
+
+    function maxAttachmentBytes(assignment) {
+      return ('maxAttachmentSizeBytes' in assignment)
+        ? assignment.maxAttachmentSizeBytes
+        : 2097152;
+    }
+
+    function canWriteOwnSubmission(submissionId) {
+      let submission = get(/databases/$(database)/documents/assignmentSubmissions/$(submissionId)).data;
+      let assignment = assignmentForSubmission(submissionId);
+      return isStudent()
+        && submission.studentId == request.auth.uid
+        && submission.schoolCode == myProfile().schoolCode
+        && submission.status == 'submitted'
+        && request.time <= assignment.dueAt;
+    }
+
+    function attachmentIsDeclared(submissionId, attachmentId) {
+      let submission = get(/databases/$(database)/documents/assignmentSubmissions/$(submissionId)).data;
+      return submission.attachmentIds is list
+        && submission.attachmentIds.hasAny([attachmentId]);
+    }
+
+    function studentCanSubmitAssignment(data) {
+      let assignment = get(/databases/$(database)/documents/assignments/$(data.assignmentId)).data;
+      return isStudent()
+        && data.studentId == request.auth.uid
+        && data.schoolCode == myProfile().schoolCode
+        && assignment.schoolCode == myProfile().schoolCode
+        && assignment.isPublished == true
+        && assignment.targetClasses is list
+        && myProfile().className in assignment.targetClasses
+        && request.time <= assignment.dueAt
+        && data.attachments is list
+        && data.attachmentIds is list
+        && data.attachments.size() == data.attachmentIds.size()
+        && data.attachments.size() <= maxAttachmentCount(assignment)
+        && data.attachments.size() <= 5;
+    }
+
     match /appConfig/{configId} {
       allow get: if configId == 'version';
       allow list, create, update, delete: if false;
@@ -87,15 +177,25 @@ service cloud.firestore {
 
     match /schools/{schoolCode} {
       allow get: if sameSchool(schoolCode);
-      allow list: if false;
-      allow create, delete: if false;
-      allow update: if signedIn()
-        && myProfile().role == 'super_admin'
-        && myProfile().schoolCode == schoolCode
+      allow list: if isPlatformAdmin();
+      allow create: if isPlatformAdmin()
         && request.resource.data.schoolCode == schoolCode
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'schoolName', 'shortName', 'tagline', 'logoUrl', 'isActive', 'updatedAt'
-        ]);
+        && request.resource.data.schoolName is string
+        && request.resource.data.schoolName.size() > 0
+        && request.resource.data.isActive == true;
+      allow delete: if false;
+      allow update: if (
+          isPlatformAdmin()
+          && request.resource.data.schoolCode == schoolCode
+        ) || (
+          signedIn()
+          && myProfile().role in ['admin', 'super_admin']
+          && myProfile().schoolCode == schoolCode
+          && request.resource.data.schoolCode == schoolCode
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'schoolName', 'shortName', 'tagline', 'logoUrl', 'isActive', 'updatedAt'
+          ])
+        );
     }
 
     match /users/{userId} {
@@ -103,22 +203,27 @@ service cloud.firestore {
         || (
           signedIn()
           && isStaff()
-          && myProfile().schoolCode == resource.data.schoolCode
+          && sameSchool(resource.data.schoolCode)
           && (isAdmin() || canAccessSubject(resource.data.subject))
         );
       allow list: if signedIn()
         && isStaff()
-        && myProfile().schoolCode == resource.data.schoolCode
+        && sameSchool(resource.data.schoolCode)
         && (isAdmin() || canAccessSubject(resource.data.subject));
-      allow create: if signedIn()
-        && isAdmin()
-        && myProfile().schoolCode == request.resource.data.schoolCode
-        && request.resource.data.role == 'student'
+      allow create: if signedIn() && (
+          (
+            isPlatformAdmin()
+            && request.resource.data.role in ['admin', 'teacher', 'student']
+          ) || (
+            isAdmin()
+            && sameSchool(request.resource.data.schoolCode)
+            && request.resource.data.role == 'student'
+          )
+        )
+        && request.resource.data.schoolCode is string
         && request.resource.data.fullName is string
         && request.resource.data.email is string
         && request.resource.data.username is string
-        && request.resource.data.studentNumber is string
-        && request.resource.data.className is string
         && request.resource.data.kioskEnabled == false
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.subjects is list
@@ -126,13 +231,19 @@ service cloud.firestore {
           'schoolCode', 'role', 'email', 'username', 'fullName',
           'studentNumber', 'className', 'subjects', 'kioskEnabled',
           'createdBy', 'createdAt', 'updatedAt'
-        ]);
+        ])
+        && exists(/databases/$(database)/documents/schools/$(request.resource.data.schoolCode));
       allow delete: if false;
       allow update: if (
           signedIn()
           && request.auth.uid == userId
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['kioskEnabled'])
-          && request.resource.data.kioskEnabled is bool
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'kioskEnabled', 'accessLoggingConsent', 'accessLoggingConsentAt'
+          ])
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['kioskEnabled'])
+            || request.resource.data.kioskEnabled is bool)
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['accessLoggingConsent'])
+            || request.resource.data.accessLoggingConsent is bool)
         ) || (
           signedIn()
           && myProfile().role == 'admin'
@@ -147,6 +258,9 @@ service cloud.firestore {
           signedIn()
           && myProfile().role == 'super_admin'
           && myProfile().schoolCode == resource.data.schoolCode
+          && request.resource.data.schoolCode == resource.data.schoolCode
+        ) || (
+          isPlatformAdmin()
           && request.resource.data.schoolCode == resource.data.schoolCode
         );
     }
@@ -248,7 +362,12 @@ service cloud.firestore {
             && request.resource.data.keys().hasOnly([
               'attemptId', 'eventType', 'questionId', 'questionOrdinal',
               'durationSeconds', 'appLifecycleState', 'eventDetails', 'studentName',
-              'className', 'subject', 'examTitle', 'createdAt', 'clientAt'
+              'className', 'subject', 'examTitle', 'createdAt', 'clientAt',
+              'publicIp', 'ipCity', 'ipRegion', 'ipCountry', 'approxLocation',
+              'isp', 'networkOrganization', 'networkTimezone', 'platform',
+              'osVersion', 'deviceManufacturer', 'deviceModel', 'deviceName',
+              'androidRelease', 'androidSdk', 'appVersion', 'ipProvider',
+              'locationPrecision'
             ])
           ) || (
             canAccessAttempt(attemptId)
@@ -289,6 +408,207 @@ service cloud.firestore {
 
       allow update, delete: if canAccessAttempt(attemptId);
       allow list: if false;
+    }
+
+    match /assignments/{assignmentId} {
+      allow get, list: if canReadClassContent(resource.data);
+      allow create: if canManageClassContent(request.resource.data)
+        && request.resource.data.title is string
+        && request.resource.data.targetClasses is list
+        && request.resource.data.targetClasses.size() > 0
+        && request.resource.data.isPublished == true
+        && (!('maxAttachmentSizeBytes' in request.resource.data)
+          || (request.resource.data.maxAttachmentSizeBytes is int
+            && request.resource.data.maxAttachmentSizeBytes >= 1048576
+            && request.resource.data.maxAttachmentSizeBytes <= 5242880))
+        && (!('maxAttachments' in request.resource.data)
+          || (request.resource.data.maxAttachments is int
+            && request.resource.data.maxAttachments >= 1
+            && request.resource.data.maxAttachments <= 5));
+      allow update: if canManageClassContent(resource.data)
+        && canAccessSubject(request.resource.data.subject)
+        && request.resource.data.schoolCode == resource.data.schoolCode
+        && request.resource.data.createdBy == resource.data.createdBy
+        && (!('maxAttachmentSizeBytes' in request.resource.data)
+          || (request.resource.data.maxAttachmentSizeBytes is int
+            && request.resource.data.maxAttachmentSizeBytes >= 1048576
+            && request.resource.data.maxAttachmentSizeBytes <= 5242880))
+        && (!('maxAttachments' in request.resource.data)
+          || (request.resource.data.maxAttachments is int
+            && request.resource.data.maxAttachments >= 1
+            && request.resource.data.maxAttachments <= 5));
+      allow delete: if canManageClassContent(resource.data);
+    }
+
+    match /assignmentSubmissions/{submissionId} {
+      allow create: if studentCanSubmitAssignment(request.resource.data)
+        && request.resource.data.answerText is string
+        && request.resource.data.answerText.size() <= 20000
+        && request.resource.data.attachments is list
+        && request.resource.data.attachmentIds is list
+        && request.resource.data.attachments.size() == request.resource.data.attachmentIds.size()
+        && request.resource.data.attachments.size() <= 5
+        && request.resource.data.attachments.size() <= maxAttachmentCount(
+          get(/databases/$(database)/documents/assignments/$(request.resource.data.assignmentId)).data
+        );
+      // Siswa perlu dapat memantau dokumen pengumpulan miliknya meskipun
+      // dokumen belum dibuat. Dokumen milik siswa lain tetap tidak terbaca.
+      allow get: if (
+          isStudent()
+          && (resource == null || resource.data.studentId == request.auth.uid)
+        ) || canAccessSubmission(resource.data);
+      allow list: if canAccessSubmission(resource.data) && isStaff();
+      allow update: if (
+          isStudent()
+          && resource.data.studentId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'answerText', 'attachments', 'attachmentIds', 'submittedAt', 'updatedAt', 'status'
+          ])
+          && request.resource.data.answerText is string
+          && request.resource.data.answerText.size() <= 20000
+          && studentCanSubmitAssignment(request.resource.data)
+        ) || (
+          sameSchool(resource.data.schoolCode)
+          && isStaff()
+          && canAccessSubject(resource.data.subject)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'grade', 'feedback', 'gradedBy', 'gradedByName', 'gradedAt', 'status'
+          ])
+          && request.resource.data.grade is number
+          && request.resource.data.grade >= 0
+          && request.resource.data.grade <= 100
+          && request.resource.data.status == 'graded'
+          && request.resource.data.gradedBy == request.auth.uid
+        );
+      allow delete: if sameSchool(resource.data.schoolCode)
+        && isAdmin();
+
+      match /attachments/{attachmentId} {
+        allow get, list: if canAccessSubmission(
+          get(/databases/$(database)/documents/assignmentSubmissions/$(submissionId)).data
+        );
+        allow create: if canWriteOwnSubmission(submissionId)
+          && attachmentIsDeclared(submissionId, attachmentId)
+          && request.resource.data.name is string
+          && request.resource.data.mimeType is string
+          && request.resource.data.sizeBytes is int
+          && request.resource.data.sizeBytes > 0
+          && request.resource.data.sizeBytes <= 5242880
+          && request.resource.data.sizeBytes <= maxAttachmentBytes(
+            assignmentForSubmission(submissionId)
+          )
+          && request.resource.data.extension in ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png']
+          && request.resource.data.chunkCount is int
+          && request.resource.data.chunkCount > 0
+          && request.resource.data.chunkCount <= 12;
+        allow update, delete: if false;
+
+        match /chunks/{chunkId} {
+          allow get, list: if canAccessSubmission(
+            get(/databases/$(database)/documents/assignmentSubmissions/$(submissionId)).data
+          );
+          allow create: if canWriteOwnSubmission(submissionId)
+            && request.resource.data.data is string
+            && request.resource.data.data.size() > 0
+            && request.resource.data.data.size() <= 650000
+            && request.resource.data.index is int
+            && request.resource.data.index >= 0
+            && request.resource.data.index < get(
+              /databases/$(database)/documents/assignmentSubmissions/$(submissionId)/attachments/$(attachmentId)
+            ).data.chunkCount
+            && (
+              (chunkId == '0' && request.resource.data.index == 0)
+              || (chunkId == '1' && request.resource.data.index == 1)
+              || (chunkId == '2' && request.resource.data.index == 2)
+              || (chunkId == '3' && request.resource.data.index == 3)
+              || (chunkId == '4' && request.resource.data.index == 4)
+              || (chunkId == '5' && request.resource.data.index == 5)
+              || (chunkId == '6' && request.resource.data.index == 6)
+              || (chunkId == '7' && request.resource.data.index == 7)
+              || (chunkId == '8' && request.resource.data.index == 8)
+              || (chunkId == '9' && request.resource.data.index == 9)
+              || (chunkId == '10' && request.resource.data.index == 10)
+              || (chunkId == '11' && request.resource.data.index == 11)
+            );
+          allow update, delete: if false;
+        }
+      }
+    }
+
+    match /notifications/{notificationId} {
+      allow get, list: if canReadClassContent(resource.data);
+      allow create: if canManageClassContent(request.resource.data)
+        && request.resource.data.title is string
+        && request.resource.data.message is string
+        && request.resource.data.targetClasses is list
+        && request.resource.data.targetClasses.size() > 0
+        && request.resource.data.isPublished == true;
+      allow update: if canManageClassContent(resource.data)
+        && canAccessSubject(request.resource.data.subject)
+        && request.resource.data.schoolCode == resource.data.schoolCode
+        && request.resource.data.createdBy == resource.data.createdBy;
+      allow delete: if canManageClassContent(resource.data);
+    }
+
+    match /discussionRooms/{roomId} {
+      allow get, list: if sameSchool(resource.data.schoolCode) && (
+        isAdmin()
+        || (isTeacher() && canAccessSubject(resource.data.subject))
+        || (
+          isStudent()
+          && resource.data.isActive == true
+          && resource.data.targetClasses is list
+          && myProfile().className in resource.data.targetClasses
+        )
+      );
+      allow create: if canManageClassContent(request.resource.data)
+        && request.resource.data.title is string
+        && request.resource.data.targetClasses is list
+        && request.resource.data.targetClasses.size() > 0
+        && request.resource.data.isActive == true;
+      allow update: if canManageClassContent(resource.data)
+        && canAccessSubject(request.resource.data.subject)
+        && request.resource.data.schoolCode == resource.data.schoolCode
+        && request.resource.data.createdBy == resource.data.createdBy;
+      allow delete: if canManageClassContent(resource.data);
+
+      match /messages/{messageId} {
+        allow get, list: if canReadDiscussionRoom(roomId);
+        allow create: if canReadDiscussionRoom(roomId)
+          && request.resource.data.schoolCode == get(/databases/$(database)/documents/discussionRooms/$(roomId)).data.schoolCode
+          && request.resource.data.authorId == request.auth.uid
+          && request.resource.data.message is string
+          && request.resource.data.message.size() > 0
+          && request.resource.data.message.size() <= 2000
+          && request.resource.data.authorRole == myProfile().role
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.keys().hasOnly([
+            'schoolCode', 'authorId', 'authorName', 'authorRole', 'message', 'createdAt'
+          ]);
+        allow update, delete: if (
+          canReadDiscussionRoom(roomId)
+          && isAdmin()
+        );
+      }
+    }
+
+    match /accessLogs/{logId} {
+      allow create: if isStudent()
+        && myProfile().accessLoggingConsent == true
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.schoolCode == myProfile().schoolCode
+        && request.resource.data.role == 'student'
+        && request.resource.data.keys().hasOnly([
+          'userId', 'userName', 'schoolCode', 'className', 'role',
+          'publicIp', 'ipCity', 'ipRegion', 'ipCountry', 'approxLocation',
+          'isp', 'networkOrganization', 'networkTimezone', 'platform',
+          'osVersion', 'deviceManufacturer', 'deviceModel', 'deviceName',
+          'androidRelease', 'androidSdk', 'appVersion', 'ipProvider',
+          'locationPrecision', 'createdAt'
+        ]);
+      allow get, list: if sameSchool(resource.data.schoolCode) && isAdmin();
+      allow update: if false;
+      allow delete: if sameSchool(resource.data.schoolCode) && isAdmin();
     }
 
     match /{document=**} {

@@ -1,11 +1,15 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:crypto/crypto.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/services.dart';
 
+import '../app_version.dart';
 import 'app_version_service.dart';
 
 /// Akses Firebase yang hanya memakai layanan pada paket Spark.
@@ -13,6 +17,13 @@ import 'app_version_service.dart';
 class BackendService {
   static final FirebaseAuth _auth = FirebaseAuth.instance;
   static final FirebaseFirestore _db = FirebaseFirestore.instance;
+  static String? _activePlatformSchoolCode;
+  static Map<String, dynamic> _lastAccessContext = {};
+  static bool _accessLogRecordedForSession = false;
+  static Future<void>? _accessLogFuture;
+  static const MethodChannel _deviceInfoChannel = MethodChannel(
+    'versatile_cbt/security',
+  );
 
   static DateTime _dateTime(dynamic value) {
     if (value is Timestamp) return value.toDate();
@@ -40,6 +51,9 @@ class BackendService {
     'school_name': data['schoolName'] ?? 'Sekolah',
     'school_logo_url': data['schoolLogoUrl'],
     'school_tagline': data['schoolTagline'] ?? 'Sistem Ujian Digital',
+    'access_logging_consent': data.containsKey('accessLoggingConsent')
+        ? data['accessLoggingConsent'] == true
+        : null,
   };
 
   static Future<Map<String, dynamic>> signInStudent({
@@ -66,6 +80,10 @@ class BackendService {
     required String password,
   }) async {
     await AppVersionService.ensureLatest();
+    _lastAccessContext = {};
+    _accessLogRecordedForSession = false;
+    _accessLogFuture = null;
+    _activePlatformSchoolCode = null;
     final normalizedSchoolCode = schoolCode.trim().toUpperCase();
     final credential = await _auth.signInWithEmailAndPassword(
       email: email.trim().toLowerCase(),
@@ -79,13 +97,24 @@ class BackendService {
     try {
       final snapshot = await _db.collection('users').doc(user.uid).get();
       final profile = snapshot.data();
-      final allowedRoles = {'student', 'teacher', 'admin', 'super_admin'};
+      final role = profile?['role']?.toString() ?? '';
+      final allowedRoles = {
+        'student',
+        'teacher',
+        'admin',
+        'super_admin',
+        'platform_admin',
+      };
+      final isPlatformAdmin = role == 'platform_admin';
       if (profile == null ||
-          profile['schoolCode'] != normalizedSchoolCode ||
-          !allowedRoles.contains(profile['role'])) {
+          (!isPlatformAdmin && profile['schoolCode'] != normalizedSchoolCode) ||
+          !allowedRoles.contains(role)) {
         throw Exception(
           'Akun tidak terdaftar pada sekolah dengan kode tersebut.',
         );
+      }
+      if (isPlatformAdmin) {
+        _activePlatformSchoolCode = normalizedSchoolCode;
       }
       if (profile['role'] == 'teacher' &&
           (profile['subjects'] is! List ||
@@ -99,13 +128,21 @@ class BackendService {
           .collection('schools')
           .doc(normalizedSchoolCode)
           .get();
-      final schoolData = schoolSnapshot.data() ?? <String, dynamic>{};
+      final schoolData = schoolSnapshot.data();
+      if (schoolData == null) {
+        throw Exception(
+          'Sekolah dengan kode $normalizedSchoolCode tidak ditemukan.',
+        );
+      }
       if (schoolData['isActive'] == false) {
         throw Exception(
           'Akses sekolah ini sedang dinonaktifkan. Hubungi administrator.',
         );
       }
       final appProfile = _profileToApp(profile, user.uid);
+      // Administrator Utama memilih tenant melalui kode sekolah pada layar login.
+      appProfile['school_code'] = normalizedSchoolCode;
+      appProfile['is_platform_admin'] = isPlatformAdmin;
       appProfile['school_name'] =
           schoolData['schoolName']?.toString().trim().isNotEmpty == true
           ? schoolData['schoolName'].toString().trim()
@@ -115,6 +152,7 @@ class BackendService {
           schoolData['tagline']?.toString() ?? 'Sistem Ujian Digital';
       return appProfile;
     } catch (_) {
+      _activePlatformSchoolCode = null;
       await _auth.signOut();
       rethrow;
     }
@@ -211,13 +249,21 @@ class BackendService {
     final snapshot = await _db.collection('users').doc(user.uid).get();
     final data = snapshot.data();
     if (data == null) throw Exception('Profil pengguna tidak ditemukan.');
-    final schoolCode = data['schoolCode']?.toString() ?? '';
+    final isPlatformAdmin = data['role'] == 'platform_admin';
+    final schoolCode = isPlatformAdmin
+        ? (_activePlatformSchoolCode ?? '').trim().toUpperCase()
+        : (data['schoolCode']?.toString() ?? '');
+    if (schoolCode.isEmpty) {
+      throw StateError('Masukkan kode sekolah saat login Administrator Utama.');
+    }
     final schoolSnapshot = await _db
         .collection('schools')
         .doc(schoolCode)
         .get();
     final schoolData = schoolSnapshot.data() ?? <String, dynamic>{};
     final profile = _profileToApp(data, user.uid);
+    profile['school_code'] = schoolCode;
+    profile['is_platform_admin'] = isPlatformAdmin;
     profile['school_name'] =
         schoolData['schoolName']?.toString().trim().isNotEmpty == true
         ? schoolData['schoolName'].toString().trim()
@@ -458,6 +504,7 @@ class BackendService {
         'examTitle': exam['title'] ?? '',
         'createdAt': FieldValue.serverTimestamp(),
         'clientAt': Timestamp.now(),
+        ..._lastAccessContext,
       });
     } catch (_) {
       // Log awal bersifat tambahan; pembuatan sesi tetap harus berhasil.
@@ -709,6 +756,7 @@ class BackendService {
       'examTitle': data['examTitle'] ?? '',
       'createdAt': FieldValue.serverTimestamp(),
       'clientAt': Timestamp.now(),
+      ..._lastAccessContext,
     });
   }
 
@@ -735,12 +783,17 @@ class BackendService {
         .get();
     final administratorProfile = administratorSnapshot.data();
     if (administratorProfile == null ||
-        !{'admin', 'super_admin'}.contains(administratorProfile['role'])) {
+        !{
+          'admin',
+          'super_admin',
+          'platform_admin',
+        }.contains(administratorProfile['role'])) {
       throw StateError('Hanya Administrator yang dapat membuat akun siswa.');
     }
 
-    final schoolCode =
-        administratorProfile['schoolCode']?.toString().trim() ?? '';
+    final schoolCode = administratorProfile['role'] == 'platform_admin'
+        ? (_activePlatformSchoolCode ?? '').trim().toUpperCase()
+        : (administratorProfile['schoolCode']?.toString().trim() ?? '');
     if (schoolCode.isEmpty) {
       throw StateError('Kode sekolah Administrator tidak ditemukan.');
     }
@@ -901,5 +954,802 @@ class BackendService {
     return attempts;
   }
 
-  static Future<void> signOut() => _auth.signOut();
+  static List<String> _normalizeTargetClasses(String value) {
+    final classes = value
+        .split(',')
+        .map((item) => item.trim())
+        .where((item) => item.isNotEmpty)
+        .toSet()
+        .toList();
+    if (classes.isEmpty) {
+      throw ArgumentError('Minimal satu kelas tujuan harus diisi.');
+    }
+    return classes;
+  }
+
+  static Future<Map<String, dynamic>> _currentStaffProfile() async {
+    final user = _auth.currentUser;
+    if (user == null) throw StateError('Sesi login sudah berakhir.');
+    final snapshot = await _db.collection('users').doc(user.uid).get();
+    final data = snapshot.data();
+    if (data == null ||
+        ![
+          'admin',
+          'super_admin',
+          'teacher',
+          'platform_admin',
+        ].contains(data['role'])) {
+      throw StateError(
+        'Hanya guru atau Administrator yang dapat mengelola konten.',
+      );
+    }
+    final profile = {'uid': user.uid, ...data};
+    if (data['role'] == 'platform_admin') {
+      final activeSchoolCode = (_activePlatformSchoolCode ?? '')
+          .trim()
+          .toUpperCase();
+      if (activeSchoolCode.isEmpty) {
+        throw StateError(
+          'Masukkan kode sekolah untuk memilih tenant yang dikelola.',
+        );
+      }
+      profile['schoolCode'] = activeSchoolCode;
+    }
+    return profile;
+  }
+
+  static Future<void> createAssignment({
+    required String title,
+    required String description,
+    required String subject,
+    required String targetClasses,
+    required DateTime dueAt,
+    int maxAttachmentSizeBytes = 2 * 1024 * 1024,
+  }) async {
+    final profile = await _currentStaffProfile();
+    final normalizedSubject = subject.trim();
+    final subjects = List<String>.from(profile['subjects'] ?? const []);
+    if (profile['role'] == 'teacher' && !subjects.contains(normalizedSubject)) {
+      throw StateError('Anda tidak memiliki hak untuk mengelola mapel ini.');
+    }
+    await _db.collection('assignments').add({
+      'schoolCode': profile['schoolCode'],
+      'title': title.trim(),
+      'description': description.trim(),
+      'subject': normalizedSubject,
+      'targetClasses': _normalizeTargetClasses(targetClasses),
+      'dueAt': Timestamp.fromDate(dueAt),
+      'maxAttachmentSizeBytes': maxAttachmentSizeBytes
+          .clamp(1024 * 1024, 5 * 1024 * 1024)
+          .toInt(),
+      'maxAttachments': 5,
+      'allowedAttachmentTypes': ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png'],
+      'isPublished': true,
+      'createdBy': profile['uid'],
+      'createdByName': profile['fullName'] ?? profile['email'] ?? 'Guru',
+      'createdAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  static Future<void> createStudentNotification({
+    required String title,
+    required String message,
+    required String subject,
+    required String targetClasses,
+  }) async {
+    final profile = await _currentStaffProfile();
+    final normalizedSubject = subject.trim();
+    final subjects = List<String>.from(profile['subjects'] ?? const []);
+    if (profile['role'] == 'teacher' && !subjects.contains(normalizedSubject)) {
+      throw StateError('Anda tidak memiliki hak untuk mengelola mapel ini.');
+    }
+    await _db.collection('notifications').add({
+      'schoolCode': profile['schoolCode'],
+      'title': title.trim(),
+      'message': message.trim(),
+      'subject': normalizedSubject,
+      'targetClasses': _normalizeTargetClasses(targetClasses),
+      'isPublished': true,
+      'createdBy': profile['uid'],
+      'createdByName': profile['fullName'] ?? profile['email'] ?? 'Guru',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  static Future<void> createDiscussionRoom({
+    required String title,
+    required String description,
+    required String subject,
+    required String targetClasses,
+  }) async {
+    final profile = await _currentStaffProfile();
+    final normalizedSubject = subject.trim();
+    final subjects = List<String>.from(profile['subjects'] ?? const []);
+    if (profile['role'] == 'teacher' && !subjects.contains(normalizedSubject)) {
+      throw StateError('Anda tidak memiliki hak untuk mengelola mapel ini.');
+    }
+    await _db.collection('discussionRooms').add({
+      'schoolCode': profile['schoolCode'],
+      'title': title.trim(),
+      'description': description.trim(),
+      'subject': normalizedSubject,
+      'targetClasses': _normalizeTargetClasses(targetClasses),
+      'isActive': true,
+      'createdBy': profile['uid'],
+      'createdByName': profile['fullName'] ?? profile['email'] ?? 'Guru',
+      'createdAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  static Stream<QuerySnapshot<Map<String, dynamic>>> watchStudentAssignments({
+    required String schoolCode,
+    required String className,
+  }) {
+    return _db
+        .collection('assignments')
+        .where('schoolCode', isEqualTo: schoolCode)
+        .where('targetClasses', arrayContains: className)
+        .where('isPublished', isEqualTo: true)
+        .orderBy('dueAt')
+        .snapshots();
+  }
+
+  static Stream<QuerySnapshot<Map<String, dynamic>>> watchStudentNotifications({
+    required String schoolCode,
+    required String className,
+  }) {
+    return _db
+        .collection('notifications')
+        .where('schoolCode', isEqualTo: schoolCode)
+        .where('targetClasses', arrayContains: className)
+        .where('isPublished', isEqualTo: true)
+        .orderBy('createdAt', descending: true)
+        .snapshots();
+  }
+
+  static Stream<QuerySnapshot<Map<String, dynamic>>>
+  watchStudentDiscussionRooms({
+    required String schoolCode,
+    required String className,
+  }) {
+    return _db
+        .collection('discussionRooms')
+        .where('schoolCode', isEqualTo: schoolCode)
+        .where('targetClasses', arrayContains: className)
+        .where('isActive', isEqualTo: true)
+        .orderBy('createdAt', descending: true)
+        .snapshots();
+  }
+
+  static Stream<QuerySnapshot<Map<String, dynamic>>> watchDiscussionMessages(
+    String roomId,
+  ) {
+    return _db
+        .collection('discussionRooms')
+        .doc(roomId)
+        .collection('messages')
+        .orderBy('createdAt')
+        .snapshots();
+  }
+
+  static Stream<DocumentSnapshot<Map<String, dynamic>>>
+  watchMyAssignmentSubmission(String assignmentId) {
+    final user = _auth.currentUser;
+    if (user == null) {
+      throw StateError('Sesi login sudah berakhir.');
+    }
+    return _db
+        .collection('assignmentSubmissions')
+        .doc('${assignmentId}_${user.uid}')
+        .snapshots();
+  }
+
+  static const int _assignmentChunkByteSize = 450000;
+  static const int _maxAssignmentAttachments = 5;
+  static const Set<String> _allowedAssignmentExtensions = {
+    'pdf',
+    'doc',
+    'docx',
+    'jpg',
+    'jpeg',
+    'png',
+  };
+
+  static Future<void> submitAssignment({
+    required Map<String, dynamic> assignment,
+    required String answerText,
+    List<PlatformFile> attachments = const [],
+  }) async {
+    final user = _auth.currentUser;
+    if (user == null) throw StateError('Sesi login sudah berakhir.');
+    final profileSnapshot = await _db.collection('users').doc(user.uid).get();
+    final profile = profileSnapshot.data();
+    if (profile == null) throw StateError('Profil peserta tidak ditemukan.');
+    final assignmentId = assignment['id']?.toString() ?? '';
+    if (assignmentId.isEmpty) throw ArgumentError('ID tugas tidak tersedia.');
+    final dueAt = assignment['dueAt'];
+    if (dueAt is Timestamp && DateTime.now().isAfter(dueAt.toDate())) {
+      throw StateError('Tenggat pengumpulan tugas sudah berakhir.');
+    }
+    final targetClasses = List<String>.from(
+      assignment['targetClasses'] ?? const [],
+    );
+    if (!targetClasses.contains(profile['className'])) {
+      throw StateError('Tugas ini bukan untuk kelas Anda.');
+    }
+    final configuredMaxAttachments =
+        (assignment['maxAttachments'] as num?)?.toInt() ??
+        _maxAssignmentAttachments;
+    final maxAttachments = configuredMaxAttachments.clamp(
+      1,
+      _maxAssignmentAttachments,
+    );
+    if (attachments.length > maxAttachments) {
+      throw StateError('Maksimal $maxAttachments lampiran per pengumpulan.');
+    }
+    final configuredFileLimit =
+        (assignment['maxAttachmentSizeBytes'] as num?)?.toInt() ??
+        2 * 1024 * 1024;
+    final perFileLimit = configuredFileLimit.clamp(
+      1024 * 1024,
+      5 * 1024 * 1024,
+    );
+    final prepared =
+        <
+          ({
+            PlatformFile file,
+            Uint8List bytes,
+            String extension,
+            String mimeType,
+          })
+        >[];
+    for (final file in attachments) {
+      final fileSize = file.lengthSync() ?? await file.length();
+      if (fileSize == null || fileSize <= 0) {
+        throw StateError(
+          'Ukuran file ${file.name} tidak dapat dibaca atau file kosong.',
+        );
+      }
+      final extension =
+          file.extension?.toLowerCase() ??
+          (file.name.contains('.')
+              ? file.name.split('.').last.toLowerCase()
+              : '');
+      if (!_allowedAssignmentExtensions.contains(extension)) {
+        throw StateError(
+          'Format ${file.name} tidak didukung. Gunakan PDF, DOC, DOCX, JPG, atau PNG.',
+        );
+      }
+      if (fileSize > perFileLimit) {
+        final limitMb = (perFileLimit / (1024 * 1024)).toStringAsFixed(1);
+        throw StateError(
+          'File ${file.name} melebihi batas $limitMb MB per file.',
+        );
+      }
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty || bytes.length != fileSize) {
+        throw StateError(
+          'Isi file ${file.name} tidak lengkap atau tidak dapat dibaca. Pilih ulang file tersebut.',
+        );
+      }
+      prepared.add((
+        file: file,
+        bytes: bytes,
+        extension: extension,
+        mimeType: _assignmentMimeType(extension),
+      ));
+    }
+
+    final submissionId = '${assignmentId}_${user.uid}';
+    final submissionRef = _db
+        .collection('assignmentSubmissions')
+        .doc(submissionId);
+    final attachmentMetadata = <Map<String, dynamic>>[];
+    final attachmentIds = <String>[];
+    for (var index = 0; index < prepared.length; index++) {
+      final item = prepared[index];
+      final attachmentId = '${DateTime.now().microsecondsSinceEpoch}_$index';
+      final chunkCount =
+          (item.bytes.length + _assignmentChunkByteSize - 1) ~/
+          _assignmentChunkByteSize;
+      attachmentIds.add(attachmentId);
+      attachmentMetadata.add({
+        'id': attachmentId,
+        'name': item.file.name,
+        'mimeType': item.mimeType,
+        'extension': item.extension,
+        'sizeBytes': item.bytes.length,
+        'chunkCount': chunkCount,
+      });
+    }
+
+    await submissionRef.set({
+      'assignmentId': assignmentId,
+      'schoolCode': profile['schoolCode'],
+      'subject': assignment['subject'],
+      'studentId': user.uid,
+      'studentName': profile['fullName'] ?? '',
+      'studentNumber': profile['studentNumber'] ?? '',
+      'className': profile['className'] ?? '',
+      'answerText': answerText.trim(),
+      'attachments': attachmentMetadata,
+      'attachmentIds': attachmentIds,
+      'submittedAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+      'status': 'submitted',
+    }, SetOptions(merge: true));
+
+    for (var fileIndex = 0; fileIndex < prepared.length; fileIndex++) {
+      final item = prepared[fileIndex];
+      final attachmentId = attachmentIds[fileIndex];
+      final attachmentRef = submissionRef
+          .collection('attachments')
+          .doc(attachmentId);
+      final chunkCount =
+          (item.bytes.length + _assignmentChunkByteSize - 1) ~/
+          _assignmentChunkByteSize;
+      await attachmentRef.set({
+        'name': item.file.name,
+        'mimeType': item.mimeType,
+        'extension': item.extension,
+        'sizeBytes': item.bytes.length,
+        'chunkCount': chunkCount,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      for (var chunkIndex = 0; chunkIndex < chunkCount; chunkIndex++) {
+        final start = chunkIndex * _assignmentChunkByteSize;
+        final proposedEnd = start + _assignmentChunkByteSize;
+        final end = proposedEnd < item.bytes.length
+            ? proposedEnd
+            : item.bytes.length;
+        final chunk = item.bytes.sublist(start, end);
+        await attachmentRef
+            .collection('chunks')
+            .doc(chunkIndex.toString())
+            .set({
+              'index': chunkIndex,
+              'data': base64Encode(chunk),
+              'createdAt': FieldValue.serverTimestamp(),
+            });
+      }
+    }
+  }
+
+  static String _assignmentMimeType(String extension) => switch (extension) {
+    'pdf' => 'application/pdf',
+    'doc' => 'application/msword',
+    'docx' =>
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'jpg' || 'jpeg' => 'image/jpeg',
+    'png' => 'image/png',
+    _ => 'application/octet-stream',
+  };
+
+  static Future<Uint8List> downloadAssignmentAttachment({
+    required String submissionId,
+    required String attachmentId,
+  }) async {
+    final submissionRef = _db
+        .collection('assignmentSubmissions')
+        .doc(submissionId);
+    final attachmentRef = submissionRef
+        .collection('attachments')
+        .doc(attachmentId);
+    final metadata = await attachmentRef.get();
+    final meta = metadata.data();
+    if (meta == null) throw StateError('Lampiran tidak ditemukan.');
+    final chunks = await attachmentRef
+        .collection('chunks')
+        .orderBy('index')
+        .get();
+    final builder = BytesBuilder(copy: false);
+    for (final chunk in chunks.docs) {
+      final encoded = chunk.data()['data']?.toString() ?? '';
+      builder.add(base64Decode(encoded));
+    }
+    final bytes = builder.takeBytes();
+    final expectedLength = (meta['sizeBytes'] as num?)?.toInt();
+    if (expectedLength != null && bytes.length != expectedLength) {
+      throw StateError('Lampiran tidak lengkap saat diunduh.');
+    }
+    return bytes;
+  }
+
+  static Future<void> sendDiscussionMessage({
+    required String roomId,
+    required String message,
+  }) async {
+    final user = _auth.currentUser;
+    if (user == null) throw StateError('Sesi login sudah berakhir.');
+    final normalizedMessage = message.trim();
+    if (normalizedMessage.isEmpty) return;
+    if (normalizedMessage.length > 2000) {
+      throw ArgumentError('Pesan maksimal 2.000 karakter.');
+    }
+    final profileSnapshot = await _db.collection('users').doc(user.uid).get();
+    final profile = profileSnapshot.data();
+    if (profile == null) throw StateError('Profil pengguna tidak ditemukan.');
+    await _db
+        .collection('discussionRooms')
+        .doc(roomId)
+        .collection('messages')
+        .add({
+          'schoolCode': profile['schoolCode'],
+          'authorId': user.uid,
+          'authorName': profile['fullName'] ?? profile['email'] ?? 'Pengguna',
+          'authorRole': profile['role'] ?? 'student',
+          'message': normalizedMessage,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+  }
+
+  static Query<Map<String, dynamic>> _staffContentQuery({
+    required String collection,
+    required String schoolCode,
+    required String role,
+    required List<String> subjects,
+  }) {
+    Query<Map<String, dynamic>> query = _db
+        .collection(collection)
+        .where('schoolCode', isEqualTo: schoolCode);
+    if (role == 'teacher') {
+      final permitted = subjects
+          .map((item) => item.trim())
+          .where((item) => item.isNotEmpty)
+          .toSet()
+          .take(30)
+          .toList();
+      if (permitted.isEmpty) {
+        return query.where('subject', isEqualTo: '__NO_ASSIGNED_SUBJECT__');
+      }
+      query = query.where('subject', whereIn: permitted);
+    }
+    return query;
+  }
+
+  static Stream<QuerySnapshot<Map<String, dynamic>>> watchStaffAssignments({
+    required String schoolCode,
+    required String role,
+    required List<String> subjects,
+  }) {
+    return _staffContentQuery(
+      collection: 'assignments',
+      schoolCode: schoolCode,
+      role: role,
+      subjects: subjects,
+    ).snapshots();
+  }
+
+  static Stream<QuerySnapshot<Map<String, dynamic>>> watchStaffNotifications({
+    required String schoolCode,
+    required String role,
+    required List<String> subjects,
+  }) {
+    return _staffContentQuery(
+      collection: 'notifications',
+      schoolCode: schoolCode,
+      role: role,
+      subjects: subjects,
+    ).snapshots();
+  }
+
+  static Stream<QuerySnapshot<Map<String, dynamic>>> watchStaffDiscussionRooms({
+    required String schoolCode,
+    required String role,
+    required List<String> subjects,
+  }) {
+    return _staffContentQuery(
+      collection: 'discussionRooms',
+      schoolCode: schoolCode,
+      role: role,
+      subjects: subjects,
+    ).snapshots();
+  }
+
+  static Stream<QuerySnapshot<Map<String, dynamic>>>
+  watchAssignmentSubmissions({
+    required String assignmentId,
+    required String schoolCode,
+    required String subject,
+  }) {
+    return _db
+        .collection('assignmentSubmissions')
+        .where('schoolCode', isEqualTo: schoolCode)
+        .where('assignmentId', isEqualTo: assignmentId)
+        .where('subject', isEqualTo: subject)
+        .snapshots();
+  }
+
+  static Future<void> gradeAssignmentSubmission({
+    required String submissionId,
+    required num grade,
+    required String feedback,
+  }) async {
+    if (grade < 0 || grade > 100) {
+      throw ArgumentError('Nilai harus berada pada rentang 0 sampai 100.');
+    }
+    final profile = await _currentStaffProfile();
+    final subject = await _db
+        .collection('assignmentSubmissions')
+        .doc(submissionId)
+        .get();
+    final data = subject.data();
+    if (data == null || data['schoolCode'] != profile['schoolCode']) {
+      throw StateError('Pengumpulan tugas tidak ditemukan pada sekolah ini.');
+    }
+    final permittedSubjects = List<String>.from(
+      profile['subjects'] ?? const [],
+    );
+    if (profile['role'] == 'teacher' &&
+        !permittedSubjects.contains(data['subject'])) {
+      throw StateError('Anda tidak memiliki hak menilai mata pelajaran ini.');
+    }
+    final user = _auth.currentUser!;
+    await subject.reference.update({
+      'grade': grade,
+      'feedback': feedback.trim(),
+      'gradedBy': user.uid,
+      'gradedByName': profile['fullName'] ?? profile['email'] ?? 'Guru',
+      'gradedAt': FieldValue.serverTimestamp(),
+      'status': 'graded',
+    });
+  }
+
+  static Future<void> createSchool({
+    required String schoolCode,
+    required String schoolName,
+    String tagline = 'Sistem Ujian Digital',
+  }) async {
+    final user = _auth.currentUser;
+    if (user == null) throw StateError('Sesi login sudah berakhir.');
+    final adminSnapshot = await _db.collection('users').doc(user.uid).get();
+    if (adminSnapshot.data()?['role'] != 'platform_admin') {
+      throw StateError('Hanya Administrator Utama yang dapat membuat sekolah.');
+    }
+    final code = schoolCode.trim().toUpperCase();
+    final name = schoolName.trim();
+    if (!RegExp(r'^[A-Z0-9_-]{3,32}$').hasMatch(code) || name.isEmpty) {
+      throw ArgumentError(
+        'Kode sekolah harus 3-32 karakter dan nama sekolah wajib diisi.',
+      );
+    }
+    final reference = _db.collection('schools').doc(code);
+    if ((await reference.get()).exists) {
+      throw StateError('Kode sekolah $code sudah digunakan.');
+    }
+    await reference.set({
+      'schoolCode': code,
+      'schoolName': name,
+      'shortName': name,
+      'tagline': tagline.trim().isEmpty
+          ? 'Sistem Ujian Digital'
+          : tagline.trim(),
+      'logoUrl': '',
+      'isActive': true,
+      'createdBy': user.uid,
+      'createdAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  static Future<void> createSchoolAccount({
+    required String schoolCode,
+    required String role,
+    required String fullName,
+    required String email,
+    required String password,
+    String username = '',
+    String studentNumber = '',
+    String className = '',
+    List<String> subjects = const [],
+  }) async {
+    final administrator = _auth.currentUser;
+    if (administrator == null) throw StateError('Sesi login sudah berakhir.');
+    final profileSnapshot = await _db
+        .collection('users')
+        .doc(administrator.uid)
+        .get();
+    if (profileSnapshot.data()?['role'] != 'platform_admin') {
+      throw StateError(
+        'Hanya Administrator Utama yang dapat membuat akun lintas sekolah.',
+      );
+    }
+    if (!{'admin', 'teacher', 'student'}.contains(role)) {
+      throw ArgumentError('Jenis akun tidak valid.');
+    }
+    final code = schoolCode.trim().toUpperCase();
+    final school = await _db.collection('schools').doc(code).get();
+    if (!school.exists || school.data()?['isActive'] == false) {
+      throw StateError('Sekolah tidak ditemukan atau sedang dinonaktifkan.');
+    }
+    final normalizedEmail = email.trim().toLowerCase();
+    if (fullName.trim().isEmpty ||
+        !normalizedEmail.contains('@') ||
+        password.length < 8) {
+      throw ArgumentError(
+        'Nama, e-mail valid, dan password minimal 8 karakter wajib diisi.',
+      );
+    }
+    if (role == 'teacher' && subjects.isEmpty) {
+      throw ArgumentError('Guru harus diberi minimal satu mata pelajaran.');
+    }
+    if (role == 'student' &&
+        (studentNumber.trim().isEmpty || className.trim().isEmpty)) {
+      throw ArgumentError('Nomor siswa dan kelas wajib diisi.');
+    }
+    final secondaryApp = await Firebase.initializeApp(
+      name: 'versatile-account-${DateTime.now().microsecondsSinceEpoch}',
+      options: Firebase.app().options,
+    );
+    final secondaryAuth = FirebaseAuth.instanceFor(app: secondaryApp);
+    User? newUser;
+    try {
+      final credential = await secondaryAuth.createUserWithEmailAndPassword(
+        email: normalizedEmail,
+        password: password,
+      );
+      newUser = credential.user;
+      if (newUser == null) {
+        throw StateError('Firebase tidak mengembalikan akun baru.');
+      }
+      await _db.collection('users').doc(newUser.uid).set({
+        'schoolCode': code,
+        'role': role,
+        'email': normalizedEmail,
+        'username': username.trim().isEmpty ? normalizedEmail : username.trim(),
+        'fullName': fullName.trim(),
+        'studentNumber': role == 'student' ? studentNumber.trim() : null,
+        'className': role == 'student' ? className.trim() : null,
+        'subjects': role == 'teacher' ? subjects : <String>[],
+        'kioskEnabled': false,
+        'createdBy': administrator.uid,
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {
+      if (newUser != null) {
+        try {
+          await newUser.delete();
+        } catch (_) {}
+      }
+      rethrow;
+    } finally {
+      try {
+        await secondaryAuth.signOut();
+      } catch (_) {}
+      await secondaryApp.delete();
+    }
+  }
+
+  static Future<void> setAccessLoggingConsent(bool allowed) async {
+    final user = _auth.currentUser;
+    if (user == null) throw StateError('Sesi login sudah berakhir.');
+    await _db.collection('users').doc(user.uid).update({
+      'accessLoggingConsent': allowed,
+      'accessLoggingConsentAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  /// Mencatat IP publik dan perkiraan wilayah jaringan setelah pemberitahuan.
+  /// Geolokasi IP adalah perkiraan, bukan posisi GPS perangkat.
+  static Future<void> recordAccessLogIfAllowed({
+    required Map<String, dynamic> profile,
+  }) async {
+    if (_accessLogRecordedForSession ||
+        profile['access_logging_consent'] != true) {
+      return;
+    }
+    final user = _auth.currentUser;
+    if (user == null) return;
+
+    final activeRequest = _accessLogFuture;
+    if (activeRequest != null) {
+      await activeRequest;
+      return;
+    }
+
+    final request = _writeAccessLog(user, profile);
+    _accessLogFuture = request;
+    try {
+      await request;
+    } finally {
+      if (identical(_accessLogFuture, request)) {
+        _accessLogFuture = null;
+      }
+    }
+  }
+
+  static Future<void> _writeAccessLog(
+    User user,
+    Map<String, dynamic> profile,
+  ) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    try {
+      final request = await client
+          .getUrl(Uri.parse('https://ipwho.is/'))
+          .timeout(const Duration(seconds: 5));
+      final response = await request.close().timeout(
+        const Duration(seconds: 5),
+      );
+      if (response.statusCode != HttpStatus.ok) {
+        return;
+      }
+      final body = await response.transform(utf8.decoder).join();
+      final decoded = jsonDecode(body);
+      if (decoded is! Map || decoded['success'] != true) {
+        return;
+      }
+      final connection = decoded['connection'] is Map
+          ? Map<String, dynamic>.from(decoded['connection'] as Map)
+          : <String, dynamic>{};
+      final timezone = decoded['timezone'] is Map
+          ? Map<String, dynamic>.from(decoded['timezone'] as Map)
+          : <String, dynamic>{};
+      var deviceInfo = <String, dynamic>{};
+      try {
+        deviceInfo =
+            await _deviceInfoChannel.invokeMapMethod<String, dynamic>(
+              'get_device_info',
+            ) ??
+            <String, dynamic>{};
+      } on PlatformException {
+        // Model perangkat adalah data tambahan; kegagalannya tidak menghentikan ujian.
+      } on MissingPluginException {
+        // Build/platform tanpa kanal native tetap dapat digunakan.
+      }
+      final city = decoded['city']?.toString() ?? '';
+      final region = decoded['region']?.toString() ?? '';
+      final country = decoded['country']?.toString() ?? '';
+      final locationParts = [
+        city,
+        region,
+        country,
+      ].where((item) => item.trim().isNotEmpty).toList();
+      final accessContext = <String, dynamic>{
+        'publicIp': decoded['ip']?.toString() ?? '',
+        'ipCity': city,
+        'ipRegion': region,
+        'ipCountry': country,
+        'approxLocation': locationParts.join(', '),
+        'isp': connection['isp']?.toString() ?? '',
+        'networkOrganization': connection['org']?.toString() ?? '',
+        'networkTimezone': timezone['id']?.toString() ?? '',
+        'platform': Platform.operatingSystem,
+        'osVersion': Platform.operatingSystemVersion,
+        'deviceManufacturer': deviceInfo['manufacturer']?.toString() ?? '',
+        'deviceModel': deviceInfo['model']?.toString() ?? '',
+        'deviceName': deviceInfo['device']?.toString() ?? '',
+        'androidRelease': deviceInfo['androidRelease']?.toString() ?? '',
+        'androidSdk': deviceInfo['sdkInt'],
+        'appVersion': '${AppVersion.versionName}+${AppVersion.buildNumber}',
+        'ipProvider': 'ipwho.is',
+        'locationPrecision': 'approximate_ip',
+      };
+      await _db.collection('accessLogs').add({
+        'userId': user.uid,
+        'userName': profile['full_name'] ?? '',
+        'schoolCode': profile['school_code'] ?? '',
+        'className': profile['class_name'] ?? '',
+        'role': profile['role'] ?? 'student',
+        ...accessContext,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      _lastAccessContext = accessContext;
+      _accessLogRecordedForSession = true;
+    } catch (_) {
+      // Kegagalan layanan IP tidak boleh menghalangi siswa membuka dashboard/ujian.
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<void> signOut() async {
+    await _auth.signOut();
+    _lastAccessContext = {};
+    _accessLogRecordedForSession = false;
+    _accessLogFuture = null;
+    _activePlatformSchoolCode = null;
+  }
 }

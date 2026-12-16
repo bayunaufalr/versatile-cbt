@@ -1,4 +1,4 @@
-"""Membuat Administrator pertama untuk satu tenant/sekolah.
+"""Menyiapkan Administrator Utama pertama untuk seluruh tenant Versatile CBT.
 
 Akun harus lebih dahulu dibuat pada Firebase Authentication. Skrip ini
 kemudian membuat profil users/{uid} dan schools/{schoolCode}.
@@ -96,7 +96,8 @@ def main() -> None:
     }, merge=True)
     user_ref.set({
         "schoolCode": school_code,
-        "role": "super_admin",
+        "role": "platform_admin",
+        "platformAdmin": True,
         "email": email,
         "username": email,
         "fullName": user.display_name or "Administrator",
@@ -106,8 +107,8 @@ def main() -> None:
         "kioskEnabled": False,
         "createdAt": firestore.SERVER_TIMESTAMP,
     }, merge=True)
-    auth.set_custom_user_claims(user.uid, {"role": "super_admin", "schoolCode": school_code})
-    print(f"Administrator berhasil disiapkan untuk {school_name} ({school_code}). UID: {user.uid}")
+    auth.set_custom_user_claims(user.uid, {"role": "platform_admin", "platformAdmin": True})
+    print(f"Administrator Utama berhasil disiapkan untuk {school_name} ({school_code}). UID: {user.uid}")
 
 
 if __name__ == "__main__":

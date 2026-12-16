@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 
 import '../app_theme.dart';
 import '../services/backend_service.dart';
+import 'admin_communication_panel.dart';
 
 class AdminWorkspacePage extends StatelessWidget {
   const AdminWorkspacePage({super.key, required this.profile});
@@ -16,23 +17,33 @@ class AdminWorkspacePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final role = profile['role']?.toString() ?? '';
     final canCreateStudents =
-        profile['role'] == 'super_admin' || profile['role'] == 'admin';
+        role == 'super_admin' || role == 'admin' || role == 'platform_admin';
+    final isPlatformAdmin = role == 'platform_admin';
     final tabs = <Tab>[
       const Tab(icon: Icon(Icons.upload_file_outlined), text: 'Buat / upload'),
       const Tab(icon: Icon(Icons.edit_note_outlined), text: 'Edit soal'),
       const Tab(icon: Icon(Icons.grading_outlined), text: 'Penilaian'),
+      const Tab(icon: Icon(Icons.forum_outlined), text: 'Komunikasi'),
       if (canCreateStudents)
         const Tab(
           icon: Icon(Icons.person_add_alt_1_outlined),
           text: 'Akun siswa',
+        ),
+      if (isPlatformAdmin)
+        const Tab(
+          icon: Icon(Icons.apartment_outlined),
+          text: 'Sekolah & akun global',
         ),
     ];
     final pages = <Widget>[
       _CreateExamPanel(profile: profile),
       _EditExamPanel(profile: profile),
       _GradePanel(profile: profile),
+      AdminCommunicationPanel(profile: profile),
       if (canCreateStudents) _StudentAccountPanel(profile: profile),
+      if (isPlatformAdmin) _PlatformAdministrationPanel(profile: profile),
     ];
 
     return DefaultTabController(
@@ -50,6 +61,353 @@ class AdminWorkspacePage extends StatelessWidget {
           Expanded(child: TabBarView(children: pages)),
         ],
       ),
+    );
+  }
+}
+
+class _PlatformAdministrationPanel extends StatefulWidget {
+  const _PlatformAdministrationPanel({required this.profile});
+  final Map<String, dynamic> profile;
+
+  @override
+  State<_PlatformAdministrationPanel> createState() =>
+      _PlatformAdministrationPanelState();
+}
+
+class _PlatformAdministrationPanelState
+    extends State<_PlatformAdministrationPanel> {
+  final _schoolCode = TextEditingController();
+  final _schoolName = TextEditingController();
+  final _accountName = TextEditingController();
+  final _accountEmail = TextEditingController();
+  final _accountPassword = TextEditingController();
+  final _username = TextEditingController();
+  final _studentNumber = TextEditingController();
+  final _className = TextEditingController();
+  final _subjects = TextEditingController();
+  String _role = 'admin';
+  String? _selectedSchool;
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _schoolCode.dispose();
+    _schoolName.dispose();
+    _accountName.dispose();
+    _accountEmail.dispose();
+    _accountPassword.dispose();
+    _username.dispose();
+    _studentNumber.dispose();
+    _className.dispose();
+    _subjects.dispose();
+    super.dispose();
+  }
+
+  Future<void> _createSchool() async {
+    setState(() => _saving = true);
+    try {
+      await BackendService.createSchool(
+        schoolCode: _schoolCode.text,
+        schoolName: _schoolName.text,
+      );
+      if (!mounted) return;
+      _schoolCode.clear();
+      _schoolName.clear();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Sekolah baru berhasil dibuat.')),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Sekolah gagal dibuat: $error')));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _saving = false);
+      }
+    }
+  }
+
+  Future<void> _createAccount() async {
+    final schoolCode = _selectedSchool;
+    if (schoolCode == null || schoolCode.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Pilih sekolah tujuan terlebih dahulu.')),
+      );
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      await BackendService.createSchoolAccount(
+        schoolCode: schoolCode,
+        role: _role,
+        fullName: _accountName.text,
+        email: _accountEmail.text,
+        password: _accountPassword.text,
+        username: _username.text,
+        studentNumber: _studentNumber.text,
+        className: _className.text,
+        subjects: _subjects.text
+            .split(',')
+            .map((item) => item.trim())
+            .where((item) => item.isNotEmpty)
+            .toList(),
+      );
+      if (!mounted) return;
+      _accountName.clear();
+      _accountEmail.clear();
+      _accountPassword.clear();
+      _username.clear();
+      _studentNumber.clear();
+      _className.clear();
+      _subjects.clear();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Akun berhasil dibuat dan dimasukkan ke sekolah.'),
+        ),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Akun gagal dibuat: $error')));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _saving = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        Card(
+          color: Colors.white,
+          elevation: 0,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Buat sekolah baru',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _schoolCode,
+                  textCapitalization: TextCapitalization.characters,
+                  decoration: const InputDecoration(
+                    labelText: 'ID / kode sekolah',
+                    hintText: 'Contoh: SMA001',
+                  ),
+                ),
+                const SizedBox(height: 9),
+                TextField(
+                  controller: _schoolName,
+                  decoration: const InputDecoration(labelText: 'Nama sekolah'),
+                ),
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: _saving ? null : _createSchool,
+                  icon: const Icon(Icons.add_business),
+                  label: const Text('Buat sekolah'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          color: Colors.white,
+          elevation: 0,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: FirebaseFirestore.instance
+                  .collection('schools')
+                  .orderBy('schoolName')
+                  .snapshots(),
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return Text('Sekolah tidak dapat dimuat: ${snapshot.error}');
+                }
+                if (!snapshot.hasData) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                final docs = snapshot.data!.docs;
+                final codes = docs.map((doc) => doc.id).toList();
+                if (codes.isNotEmpty &&
+                    (_selectedSchool == null ||
+                        !codes.contains(_selectedSchool))) {
+                  _selectedSchool = codes.first;
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Buat akun untuk sekolah',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      initialValue: _selectedSchool,
+                      decoration: const InputDecoration(
+                        labelText: 'Sekolah tujuan',
+                      ),
+                      items: docs
+                          .map(
+                            (doc) => DropdownMenuItem(
+                              value: doc.id,
+                              child: Text(
+                                '${doc.id} • ${doc.data()['schoolName'] ?? 'Sekolah'}',
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (value) =>
+                          setState(() => _selectedSchool = value),
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      initialValue: _role,
+                      decoration: const InputDecoration(
+                        labelText: 'Jenis akun',
+                      ),
+                      items: const [
+                        DropdownMenuItem(
+                          value: 'admin',
+                          child: Text('Administrator sekolah'),
+                        ),
+                        DropdownMenuItem(value: 'teacher', child: Text('Guru')),
+                        DropdownMenuItem(
+                          value: 'student',
+                          child: Text('Siswa'),
+                        ),
+                      ],
+                      onChanged: (value) =>
+                          setState(() => _role = value ?? 'admin'),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _accountName,
+                      decoration: const InputDecoration(
+                        labelText: 'Nama lengkap',
+                      ),
+                    ),
+                    const SizedBox(height: 9),
+                    TextField(
+                      controller: _accountEmail,
+                      keyboardType: TextInputType.emailAddress,
+                      decoration: const InputDecoration(labelText: 'Email'),
+                    ),
+                    const SizedBox(height: 9),
+                    TextField(
+                      controller: _accountPassword,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Password awal (minimal 8 karakter)',
+                      ),
+                    ),
+                    if (_role == 'teacher') ...[
+                      const SizedBox(height: 9),
+                      TextField(
+                        controller: _subjects,
+                        decoration: const InputDecoration(
+                          labelText: 'Mata pelajaran (pisahkan koma)',
+                        ),
+                      ),
+                    ],
+                    if (_role == 'student') ...[
+                      const SizedBox(height: 9),
+                      TextField(
+                        controller: _username,
+                        decoration: const InputDecoration(
+                          labelText: 'Username / nomor peserta',
+                        ),
+                      ),
+                      const SizedBox(height: 9),
+                      TextField(
+                        controller: _studentNumber,
+                        decoration: const InputDecoration(
+                          labelText: 'NIS / nomor siswa',
+                        ),
+                      ),
+                      const SizedBox(height: 9),
+                      TextField(
+                        controller: _className,
+                        decoration: const InputDecoration(labelText: 'Kelas'),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    FilledButton.icon(
+                      onPressed: _saving || docs.isEmpty
+                          ? null
+                          : _createAccount,
+                      icon: const Icon(Icons.person_add_alt_1),
+                      label: const Text('Buat akun di sekolah terpilih'),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Administrator Utama dapat memilih sekolah mana pun. Untuk masuk ke sekolah lain pada APK, gunakan kode sekolah tersebut pada layar login.',
+                      style: TextStyle(fontSize: 11, color: Colors.black54),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          color: Colors.white,
+          elevation: 0,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: FirebaseFirestore.instance
+                  .collection('schools')
+                  .orderBy('schoolName')
+                  .snapshots(),
+              builder: (context, snapshot) {
+                if (!snapshot.hasData) {
+                  return const SizedBox.shrink();
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Daftar seluruh sekolah',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    ...snapshot.data!.docs.map(
+                      (doc) => ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          doc.data()['schoolName']?.toString() ?? 'Sekolah',
+                        ),
+                        subtitle: Text(
+                          'ID: ${doc.id} • ${doc.data()['isActive'] == false ? 'Nonaktif' : 'Aktif'}',
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -110,7 +468,9 @@ class _StudentAccountPanelState extends State<_StudentAccountPanel> {
         SnackBar(content: Text('Gagal membuat akun siswa: $error')),
       );
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+      }
     }
   }
 
@@ -350,7 +710,9 @@ class _CreateExamPanelState extends State<_CreateExamPanel> {
         'File ${file.name} berhasil dibaca. Periksa isinya sebelum menyimpan.',
       );
     } catch (error) {
-      if (mounted) _message('File JSON gagal dibaca: $error');
+      if (mounted) {
+        _message('File JSON gagal dibaca: $error');
+      }
     }
   }
 

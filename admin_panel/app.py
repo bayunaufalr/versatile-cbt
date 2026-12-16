@@ -20,6 +20,7 @@ from firebase_admin import auth, credentials, firestore
 from question_import import (
     normalize_exam, import_exam_document, export_exam_json, export_exam_docx, export_exam_pdf,
 )
+from assignment_attachments import decode_attachment_chunks
 from scoring import grade_exam
 from role_labels import display_person_name, display_role_name
 
@@ -133,11 +134,18 @@ def safe_text(value, default: str = "-") -> str:
 
 
 def current_school_code() -> str:
-    """Kode tenant aktif berasal dari profil Firebase pengguna yang login."""
+    """Kode tenant aktif; Administrator Utama dapat memilih semua sekolah."""
     profile = st.session_state.get("admin_profile") or {}
-    code = str(profile.get("schoolCode") or "").strip()
+    if profile.get("role") == "platform_admin":
+        code = str(
+            st.session_state.get("platform_active_school_code")
+            or profile.get("schoolCode")
+            or ""
+        ).strip().upper()
+    else:
+        code = str(profile.get("schoolCode") or "").strip().upper()
     if not code:
-        raise PermissionError("Profil administrator belum memiliki kode sekolah.")
+        raise PermissionError("Pilih sekolah yang akan dikelola terlebih dahulu.")
     return code
 
 
@@ -186,37 +194,30 @@ def login_with_email_password(email: str, password: str) -> dict:
     if not profile_snapshot.exists:
         raise PermissionError("Profil akun belum dibuat oleh administrator sekolah.")
     profile_data = profile_snapshot.to_dict() or {}
-    school_code = str(profile_data.get("schoolCode") or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9_-]{3,32}", school_code):
-        raise PermissionError("Profil akun belum memiliki kode sekolah yang valid.")
-
+    school_code = str(profile_data.get("schoolCode") or "").strip().upper()
     role = profile_data.get("role")
-    if role == "admin":
-        # Kompatibilitas akun administrator lama.
-        role = "super_admin"
-        profile_data["role"] = role
-        user_ref.update({"role": role})
-        auth.set_custom_user_claims(uid, {"role": role, "schoolCode": school_code})
 
-    if role not in ("super_admin", "teacher"):
+    if role not in ("admin", "super_admin", "teacher", "platform_admin"):
         raise PermissionError("Akun ini tidak memiliki hak akses panel administrator.")
 
-    school_ref = db.collection("schools").document(school_code)
-    school_snapshot = school_ref.get()
-    if not school_snapshot.exists:
-        # Sekolah lama otomatis mendapat profil netral saat admin pertama login.
-        school_ref.set({
-            "schoolCode": school_code,
-            "schoolName": "Sekolah",
-            "shortName": "Sekolah",
-            "tagline": "Sistem Ujian Digital",
-            "logoUrl": "",
-            "isActive": True,
-            "createdAt": firestore.SERVER_TIMESTAMP,
-            "createdBy": uid,
-        })
-    elif (school_snapshot.to_dict() or {}).get("isActive") is False:
-        raise PermissionError("Akses sekolah ini sedang dinonaktifkan.")
+    if role != "platform_admin":
+        if not re.fullmatch(r"[A-Za-z0-9_-]{3,32}", school_code):
+            raise PermissionError("Profil akun belum memiliki kode sekolah yang valid.")
+        school_ref = db.collection("schools").document(school_code)
+        school_snapshot = school_ref.get()
+        if not school_snapshot.exists:
+            school_ref.set({
+                "schoolCode": school_code,
+                "schoolName": "Sekolah",
+                "shortName": "Sekolah",
+                "tagline": "Sistem Ujian Digital",
+                "logoUrl": "",
+                "isActive": True,
+                "createdAt": firestore.SERVER_TIMESTAMP,
+                "createdBy": uid,
+            })
+        elif (school_snapshot.to_dict() or {}).get("isActive") is False:
+            raise PermissionError("Akses sekolah ini sedang dinonaktifkan.")
 
     return {"uid": uid, "profile": profile_data, "id_token": payload["idToken"]}
 
@@ -224,7 +225,7 @@ def login_with_email_password(email: str, password: str) -> dict:
 def login_view() -> None:
     st.title("Versatile CBT")
     st.caption("Panel administrasi ujian untuk berbagai sekolah.")
-    st.info("Masuk dengan akun administrator atau guru. Sekolah dan hak akses diambil dari profil akun.")
+    st.info("Masuk sebagai Administrator Utama, Administrator sekolah, atau Guru. Administrator Utama dapat memilih seluruh sekolah.")
     with st.form("admin_login"):
         email = st.text_input("Email akun guru/admin")
         password = st.text_input("Password", type="password")
@@ -254,9 +255,11 @@ def _can_manage_exam(exam: dict) -> bool:
     """Admin/guru sekolah dapat mengelola semua ujian sekolah, termasuk ujian lama."""
     profile = st.session_state.get("admin_profile", {})
     role = profile.get("role")
+    if role == "platform_admin":
+        return True
     if profile.get("schoolCode") != current_school_code() or exam.get("schoolCode") != current_school_code():
         return False
-    if role == "super_admin":
+    if role in ("admin", "super_admin"):
         return True
     if role == "teacher":
         subjects = {str(item).strip().casefold() for item in profile.get("subjects", [])}
@@ -269,16 +272,45 @@ def _can_manage_exam(exam: dict) -> bool:
 # -----------------------------------------------------------------------------
 def create_account() -> None:
     st.subheader("Buat akun baru")
-    admin_role = st.session_state["admin_profile"].get("role") == "super_admin"
+    profile = st.session_state["admin_profile"]
+    role_name = profile.get("role")
+    platform_admin = role_name == "platform_admin"
+    can_create_teacher = role_name in ("super_admin", "platform_admin")
+    can_create_admin = platform_admin
+
+    school_options = {}
+    if platform_admin:
+        school_options = {
+            doc.id: str((doc.to_dict() or {}).get("schoolName") or doc.id)
+            for doc in db.collection("schools").stream()
+        }
+
     with st.form("create_account", clear_on_submit=True):
-        roles = ["student", "teacher"] if admin_role else ["student"]
-        role = st.selectbox("Jenis akun", roles, format_func=lambda value: "Siswa" if value == "student" else "Guru")
+        target_school = current_school_code()
+        if platform_admin and school_options:
+            default_code = current_school_code() if current_school_code() in school_options else next(iter(school_options))
+            target_school = st.selectbox(
+                "Sekolah tujuan",
+                list(school_options),
+                index=list(school_options).index(default_code),
+                format_func=lambda code: f"{code} • {school_options[code]}",
+            )
+        roles = ["student"]
+        if can_create_teacher:
+            roles.append("teacher")
+        if can_create_admin:
+            roles.append("admin")
+        role = st.selectbox(
+            "Jenis akun",
+            roles,
+            format_func=lambda value: {"student": "Siswa", "teacher": "Guru", "admin": "Administrator sekolah"}[value],
+        )
         name = st.text_input("Nama lengkap")
-        email = st.text_input("Alamat e-mail peserta/guru")
+        email = st.text_input("Alamat e-mail peserta/guru/admin")
         username = st.text_input("Username / Nomor peserta", disabled=role != "student")
         student_number = st.text_input("Nomor induk siswa", disabled=role != "student")
         class_name = st.text_input("Kelas", disabled=role != "student")
-        known_subjects = sorted({str((doc.to_dict() or {}).get("subject", "")).strip() for doc in db.collection("exams").where("schoolCode", "==", current_school_code()).stream() if (doc.to_dict() or {}).get("subject")})
+        known_subjects = sorted({str((doc.to_dict() or {}).get("subject", "")).strip() for doc in db.collection("exams").where("schoolCode", "==", target_school).stream() if (doc.to_dict() or {}).get("subject")})
         teacher_subjects = st.multiselect("Mapel yang diampu", known_subjects, disabled=role != "teacher")
         password = st.text_input("Password awal (minimal 8 karakter)", type="password")
         submitted = st.form_submit_button("Buat akun", use_container_width=True)
@@ -287,8 +319,14 @@ def create_account() -> None:
         if not name.strip() or not email.strip() or "@" not in email or len(password) < 8:
             st.error("Nama dan e-mail wajib diisi. Pastikan e-mail valid dan password minimal 8 karakter.")
             return
-        if role == "student" and not username.strip():
-            st.error("Username/nomor peserta wajib diisi untuk akun siswa.")
+        if role == "student" and (not username.strip() or not student_number.strip() or not class_name.strip()):
+            st.error("Username, nomor peserta, dan kelas wajib diisi untuk akun siswa.")
+            return
+        if role == "teacher" and not teacher_subjects:
+            st.error("Pilih minimal satu mata pelajaran untuk guru.")
+            return
+        if not target_school:
+            st.error("Sekolah tujuan belum tersedia.")
             return
         try:
             normalized_email = email.strip().lower()
@@ -300,9 +338,9 @@ def create_account() -> None:
                 email_verified=False,
                 disabled=False,
             )
-            auth.set_custom_user_claims(user.uid, {"role": role, "schoolCode": current_school_code()})
+            auth.set_custom_user_claims(user.uid, {"role": role, "schoolCode": target_school})
             db.collection("users").document(user.uid).set({
-                "schoolCode": current_school_code(),
+                "schoolCode": target_school,
                 "role": role,
                 "email": normalized_email,
                 "username": normalized_username,
@@ -311,9 +349,11 @@ def create_account() -> None:
                 "className": class_name.strip() or None if role == "student" else None,
                 "subjects": teacher_subjects if role == "teacher" else [],
                 "kioskEnabled": False,
+                "createdBy": st.session_state["admin_user_id"],
                 "createdAt": firestore.SERVER_TIMESTAMP,
+                "updatedAt": firestore.SERVER_TIMESTAMP,
             })
-            st.success(f"Akun {name} berhasil dibuat untuk {normalized_email}.")
+            st.success(f"Akun {name} berhasil dibuat untuk sekolah {target_school}.")
         except Exception as exc:
             st.error(f"Gagal membuat akun: {exc}")
 
@@ -1151,7 +1191,7 @@ def exam_management() -> None:
             chosen_question = next(item for item in questions if item["id"] == selected_question_id)
             _edit_single_question(selected_id, chosen_question)
 
-    if st.session_state["admin_profile"].get("role") == "super_admin":
+    if st.session_state["admin_profile"].get("role") in ("super_admin", "platform_admin"):
         with st.expander("Hapus ujian secara permanen", expanded=False):
             _delete_exam_ui(selected_exam)
 
@@ -1195,6 +1235,44 @@ def live_monitor() -> None:
     if st.button("Muat ulang pemantauan", key="refresh_live_monitor"):
         st.rerun()
     st.metric("Siswa sedang mengerjakan", len(attempts))
+    try:
+        access_docs = list(
+            db.collection("accessLogs")
+            .where("schoolCode", "==", current_school_code())
+            .order_by("createdAt", direction=firestore.Query.DESCENDING)
+            .stream()
+        )
+        if profile.get("role") == "teacher":
+            visible_student_ids = {str(item.get("studentId", "")) for item in attempts}
+            access_docs = [
+                item for item in access_docs
+                if str((item.to_dict() or {}).get("userId", "")) in visible_student_ids
+            ]
+        with st.expander("Riwayat IP publik dan perangkat (berdasarkan persetujuan siswa)", expanded=False):
+            access_rows = []
+            for access_doc in access_docs:
+                item = access_doc.to_dict() or {}
+                access_rows.append({
+                    "Waktu (WIB)": display_datetime(item.get("createdAt")),
+                    "Nama": item.get("userName", "-"),
+                    "Kelas": item.get("className", "-"),
+                    "IP publik": item.get("publicIp", "-"),
+                    "Perkiraan lokasi": item.get("approxLocation", "-"),
+                    "ISP": item.get("isp", "-"),
+                    "Perangkat": " ".join(
+                        part for part in [item.get("deviceManufacturer", ""), item.get("deviceModel", "")]
+                        if part
+                    ) or item.get("platform", "-"),
+                    "Sistem operasi": item.get("androidRelease") or item.get("osVersion", "-"),
+                })
+            if access_rows:
+                st.dataframe(access_rows, use_container_width=True, hide_index=True)
+            else:
+                st.info("Belum ada catatan IP/perangkat yang dapat ditampilkan.")
+            st.caption("Lokasi merupakan perkiraan berbasis IP, bukan GPS. Catatan hanya dibuat setelah siswa menyetujui pemberitahuan di aplikasi.")
+    except Exception as exc:
+        st.warning(f"Riwayat IP/perangkat belum dapat dimuat: {exc}")
+
     if not attempts:
         st.info("Tidak ada siswa yang sedang mengerjakan ujian pada mapel yang dapat Anda akses.")
         return
@@ -1250,7 +1328,16 @@ def live_monitor() -> None:
             st.write(f"**Terakhir tercatat:** {display_datetime(latest.get('createdAt'))}")
             st.write(f"**Pembuat soal:** {safe_text(attempt.get('createdByName'), 'Guru/Admin')}")
             st.write(f"**IP publik:** {safe_text(latest.get('publicIp'), 'Tidak tersedia dari Firestore Spark')}")
-            st.write(f"**Perkiraan lokasi:** {safe_text(latest.get('approxLocation'), 'Tidak dikirim perangkat')}")
+            st.write(f"**Perkiraan lokasi:** {safe_text(latest.get('approxLocation'), 'Belum tersedia')}")
+            st.write(f"**ISP / jaringan:** {safe_text(latest.get('isp'))} / {safe_text(latest.get('networkOrganization'))}")
+            device_label = " ".join(
+                part for part in [latest.get("deviceManufacturer", ""), latest.get("deviceModel", "")]
+                if part
+            ) or safe_text(latest.get("platform"))
+            st.write(f"**Perangkat:** {safe_text(device_label)}")
+            st.write(f"**Sistem operasi:** {safe_text(latest.get('androidRelease') or latest.get('osVersion'))}")
+            if latest.get("locationPrecision") == "approximate_ip":
+                st.caption("Lokasi berasal dari geolokasi IP, bukan GPS. Wilayah dapat tidak akurat dan bukan bukti posisi fisik siswa.")
             if flagged:
                 st.error(
                     f"INDIKASI PERLU DITINJAU: {len(flagged)} sinyal terdeteksi. "
@@ -1286,6 +1373,14 @@ def live_monitor() -> None:
                         "ID soal": event.get("questionId") or "-",
                         "Durasi pada soal": event.get("durationSeconds", duration),
                         "Status aplikasi": event.get("appLifecycleState") or "-",
+                        "IP publik": event.get("publicIp") or "-",
+                        "Perkiraan lokasi": event.get("approxLocation") or "-",
+                        "ISP": event.get("isp") or "-",
+                        "Perangkat": " ".join(
+                            part for part in [event.get("deviceManufacturer", ""), event.get("deviceModel", "")]
+                            if part
+                        ) or event.get("platform") or "-",
+                        "Sistem operasi": event.get("androidRelease") or event.get("osVersion") or "-",
                     })
                 st.markdown("**Log aktivitas lengkap**")
                 st.dataframe(rows, use_container_width=True, hide_index=True)
@@ -1690,8 +1785,8 @@ def school_identity() -> None:
     st.caption(f"Kode sekolah: {code}")
     st.write("Identitas ini hanya mengubah nama dan logo yang ditampilkan. Data ujian, siswa, guru, dan hasil tetap dipisahkan menggunakan kode sekolah.")
 
-    if profile.get("role") != "super_admin":
-        st.info("Hanya Administrator sekolah yang dapat mengubah identitas ini.")
+    if profile.get("role") not in ("admin", "super_admin", "platform_admin"):
+        st.info("Hanya Administrator yang dapat mengubah identitas ini.")
         st.write(f"**Nama sekolah:** {info.get('schoolName', 'Sekolah')}")
         st.write(f"**Tagline:** {info.get('tagline', 'Sistem Ujian Digital')}")
         if info.get("logoUrl"):
@@ -1725,6 +1820,381 @@ def school_identity() -> None:
         st.rerun()
 
 
+
+# -----------------------------------------------------------------------------
+# PENUGASAN, NOTIFIKASI, DAN RUANG DISKUSI
+# -----------------------------------------------------------------------------
+def _parse_target_classes(raw: str) -> list[str]:
+    classes = list(dict.fromkeys(item.strip() for item in raw.split(",") if item.strip()))
+    if not classes:
+        raise ValueError("Isi minimal satu kelas tujuan, pisahkan dengan koma.")
+    return classes
+
+
+def _check_content_subject(subject: str) -> None:
+    profile = st.session_state.get("admin_profile", {})
+    if profile.get("role") == "teacher":
+        allowed = {str(item).strip().casefold() for item in profile.get("subjects", [])}
+        if subject.strip().casefold() not in allowed:
+            raise PermissionError("Guru hanya dapat mengelola konten pada mapel yang ditugaskan.")
+    elif profile.get("role") not in ("super_admin", "admin", "platform_admin"):
+        raise PermissionError("Akun tidak memiliki hak mengelola konten.")
+
+
+def communication_management() -> None:
+    st.subheader("Penugasan, notifikasi, dan ruang diskusi")
+    st.caption("Konten disimpan pada Firestore dan ditampilkan secara realtime pada aplikasi siswa.")
+    profile = st.session_state.get("admin_profile", {})
+    school_code = current_school_code()
+    uid = st.session_state.get("admin_user_id", "")
+    author_name = str(profile.get("fullName") or profile.get("email") or "Guru/Admin")
+
+    assignment_tab, notification_tab, discussion_tab = st.tabs(
+        ["Penugasan", "Notifikasi", "Ruang Diskusi"]
+    )
+
+    with assignment_tab:
+        st.markdown("#### Buat penugasan")
+        with st.form("create_assignment_form", clear_on_submit=True):
+            assignment_title = st.text_input("Judul tugas")
+            assignment_subject = st.text_input("Mata pelajaran")
+            assignment_classes = st.text_input("Kelas tujuan", placeholder="X IPA 1, XI IPA 2")
+            assignment_description = st.text_area("Petunjuk / deskripsi tugas")
+            due_date = st.date_input("Tanggal tenggat", value=local_now().date() + timedelta(days=7))
+            due_time = st.time_input("Jam tenggat", value=time(23, 59))
+            max_attachment_size_mb = st.number_input(
+                "Batas ukuran setiap lampiran (MB)", min_value=1, max_value=5,
+                value=2, step=1, help="Maksimal 5 file per siswa. Format PDF, DOC, DOCX, JPG, JPEG, PNG."
+            )
+            assignment_submit = st.form_submit_button("Terbitkan tugas", use_container_width=True)
+        if assignment_submit:
+            try:
+                if not assignment_title.strip() or not assignment_description.strip() or not assignment_subject.strip():
+                    raise ValueError("Judul, mata pelajaran, dan deskripsi wajib diisi.")
+                _check_content_subject(assignment_subject)
+                classes = _parse_target_classes(assignment_classes)
+                due_at = datetime.combine(due_date, due_time, tzinfo=TIMEZONE)
+                db.collection("assignments").add({
+                    "schoolCode": school_code,
+                    "title": assignment_title.strip(),
+                    "description": assignment_description.strip(),
+                    "subject": assignment_subject.strip(),
+                    "targetClasses": classes,
+                    "dueAt": due_at.astimezone(timezone.utc),
+                    "maxAttachmentSizeBytes": int(max_attachment_size_mb) * 1024 * 1024,
+                    "maxAttachments": 5,
+                    "allowedAttachmentTypes": ["pdf", "doc", "docx", "jpg", "jpeg", "png"],
+                    "isPublished": True,
+                    "createdBy": uid,
+                    "createdByName": author_name,
+                    "createdAt": firestore.SERVER_TIMESTAMP,
+                    "updatedAt": firestore.SERVER_TIMESTAMP,
+                })
+                st.success("Penugasan berhasil diterbitkan.")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Penugasan gagal dibuat: {exc}")
+
+        st.markdown("#### Penugasan yang sudah diterbitkan")
+        try:
+            assignment_docs = list(
+                db.collection("assignments").where("schoolCode", "==", school_code).stream()
+            )
+            if profile.get("role") == "teacher":
+                permitted_subjects = {str(item).strip().casefold() for item in profile.get("subjects", [])}
+                assignment_docs = [
+                    item for item in assignment_docs
+                    if str((item.to_dict() or {}).get("subject", "")).strip().casefold() in permitted_subjects
+                ]
+            if not assignment_docs:
+                st.info("Belum ada penugasan.")
+            for assignment_doc in assignment_docs:
+                assignment = assignment_doc.to_dict() or {}
+                with st.expander(
+                    f"{safe_text(assignment.get('title'))} • {safe_text(assignment.get('subject'))}"
+                ):
+                    st.write(assignment.get("description", ""))
+                    max_size_mb = (int(assignment.get("maxAttachmentSizeBytes", 2 * 1024 * 1024) or 0) / (1024 * 1024))
+                    st.caption(
+                        f"Kelas: {', '.join(assignment.get('targetClasses', []))} • "
+                        f"Tenggat: {display_datetime(assignment.get('dueAt'))} • "
+                        f"Lampiran: maksimal 5 file, {max_size_mb:g} MB per file"
+                    )
+                    submissions = list(
+                        db.collection("assignmentSubmissions")
+                        .where("assignmentId", "==", assignment_doc.id)
+                        .stream()
+                    )
+                    st.write(f"Pengumpulan: {len(submissions)} siswa")
+                    for submission_doc in submissions:
+                        submission = submission_doc.to_dict() or {}
+                        with st.expander(
+                            f"{safe_text(submission.get('studentName'))} • {safe_text(submission.get('className'))}"
+                        ):
+                            st.text_area(
+                                "Jawaban siswa",
+                                value=str(submission.get("answerText", "")),
+                                disabled=True,
+                                key=f"assignment_answer_{submission_doc.id}",
+                            )
+                            attachments = submission.get("attachments", []) or []
+                            if attachments:
+                                st.markdown("**Lampiran siswa**")
+                                for attachment in attachments:
+                                    attachment_id = str(attachment.get("id", ""))
+                                    if not attachment_id:
+                                        continue
+                                    try:
+                                        chunk_docs = list(
+                                            submission_doc.reference.collection("attachments")
+                                            .document(attachment_id)
+                                            .collection("chunks")
+                                            .order_by("index")
+                                            .stream()
+                                        )
+                                        file_bytes = decode_attachment_chunks([item.to_dict() or {} for item in chunk_docs])
+                                        st.download_button(
+                                            label=f"Unduh {attachment.get('name', 'lampiran')}",
+                                            data=file_bytes,
+                                            file_name=str(attachment.get("name", "lampiran")),
+                                            mime=str(attachment.get("mimeType", "application/octet-stream")),
+                                            key=f"assignment_attachment_{submission_doc.id}_{attachment_id}",
+                                            use_container_width=True,
+                                        )
+                                    except Exception as attachment_error:
+                                        st.warning(f"Lampiran {attachment.get('name', '')} tidak dapat dibuka: {attachment_error}")
+                            with st.form(f"grade_assignment_{submission_doc.id}"):
+                                grade_value = st.number_input(
+                                    "Nilai",
+                                    min_value=0.0,
+                                    max_value=100.0,
+                                    value=float(submission.get("grade", 0) or 0),
+                                    key=f"assignment_grade_value_{submission_doc.id}",
+                                )
+                                feedback_value = st.text_area(
+                                    "Umpan balik",
+                                    value=str(submission.get("feedback", "")),
+                                    key=f"assignment_feedback_{submission_doc.id}",
+                                )
+                                grade_submit = st.form_submit_button("Simpan penilaian")
+                            if grade_submit:
+                                try:
+                                    _check_content_subject(str(assignment.get("subject", "")))
+                                    submission_doc.reference.update({
+                                        "grade": grade_value,
+                                        "feedback": feedback_value.strip(),
+                                        "gradedBy": uid,
+                                        "gradedByName": author_name,
+                                        "gradedAt": firestore.SERVER_TIMESTAMP,
+                                        "status": "graded",
+                                    })
+                                    st.success("Penilaian tugas tersimpan.")
+                                    st.rerun()
+                                except Exception as exc:
+                                    st.error(f"Penilaian gagal disimpan: {exc}")
+        except Exception as exc:
+            st.error(f"Tidak dapat memuat penugasan: {exc}")
+
+    with notification_tab:
+        st.markdown("#### Terbitkan notifikasi")
+        with st.form("create_student_notification_form", clear_on_submit=True):
+            notification_title = st.text_input("Judul notifikasi")
+            notification_subject = st.text_input("Mata pelajaran")
+            notification_classes = st.text_input("Kelas tujuan", placeholder="X IPA 1, XI IPA 2")
+            notification_message = st.text_area("Isi notifikasi")
+            notification_submit = st.form_submit_button("Kirim notifikasi", use_container_width=True)
+        if notification_submit:
+            try:
+                if not notification_title.strip() or not notification_message.strip() or not notification_subject.strip():
+                    raise ValueError("Judul, mapel, dan isi notifikasi wajib diisi.")
+                _check_content_subject(notification_subject)
+                db.collection("notifications").add({
+                    "schoolCode": school_code,
+                    "title": notification_title.strip(),
+                    "message": notification_message.strip(),
+                    "subject": notification_subject.strip(),
+                    "targetClasses": _parse_target_classes(notification_classes),
+                    "isPublished": True,
+                    "createdBy": uid,
+                    "createdByName": author_name,
+                    "createdAt": firestore.SERVER_TIMESTAMP,
+                })
+                st.success("Notifikasi berhasil diterbitkan.")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Notifikasi gagal diterbitkan: {exc}")
+
+        try:
+            notification_docs = list(
+                db.collection("notifications").where("schoolCode", "==", school_code).stream()
+            )
+            if profile.get("role") == "teacher":
+                permitted_subjects = {str(item).strip().casefold() for item in profile.get("subjects", [])}
+                notification_docs = [
+                    item for item in notification_docs
+                    if str((item.to_dict() or {}).get("subject", "")).strip().casefold() in permitted_subjects
+                ]
+            for notification_doc in notification_docs:
+                item = notification_doc.to_dict() or {}
+                st.info(
+                    f"**{safe_text(item.get('title'))}**\n\n{safe_text(item.get('message'), '')}\n\n"
+                    f"Mapel: {safe_text(item.get('subject'))} • Kelas: {', '.join(item.get('targetClasses', []))}"
+                )
+        except Exception as exc:
+            st.error(f"Tidak dapat memuat notifikasi: {exc}")
+
+    with discussion_tab:
+        st.markdown("#### Buat ruang diskusi")
+        with st.form("create_discussion_room_form", clear_on_submit=True):
+            room_title = st.text_input("Nama ruang diskusi")
+            room_subject = st.text_input("Mata pelajaran")
+            room_classes = st.text_input("Kelas peserta", placeholder="X IPA 1, XI IPA 2")
+            room_description = st.text_area("Deskripsi / topik diskusi")
+            room_submit = st.form_submit_button("Buat ruang diskusi", use_container_width=True)
+        if room_submit:
+            try:
+                if not room_title.strip() or not room_description.strip() or not room_subject.strip():
+                    raise ValueError("Nama, mapel, dan deskripsi ruang wajib diisi.")
+                _check_content_subject(room_subject)
+                db.collection("discussionRooms").add({
+                    "schoolCode": school_code,
+                    "title": room_title.strip(),
+                    "description": room_description.strip(),
+                    "subject": room_subject.strip(),
+                    "targetClasses": _parse_target_classes(room_classes),
+                    "isActive": True,
+                    "createdBy": uid,
+                    "createdByName": author_name,
+                    "createdAt": firestore.SERVER_TIMESTAMP,
+                    "updatedAt": firestore.SERVER_TIMESTAMP,
+                })
+                st.success("Ruang diskusi berhasil dibuat.")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Ruang diskusi gagal dibuat: {exc}")
+
+        try:
+            rooms = list(
+                db.collection("discussionRooms").where("schoolCode", "==", school_code).stream()
+            )
+            if profile.get("role") == "teacher":
+                permitted_subjects = {str(item).strip().casefold() for item in profile.get("subjects", [])}
+                rooms = [
+                    item for item in rooms
+                    if str((item.to_dict() or {}).get("subject", "")).strip().casefold() in permitted_subjects
+                ]
+            if not rooms:
+                st.info("Belum ada ruang diskusi.")
+            for room_doc in rooms:
+                room = room_doc.to_dict() or {}
+                with st.expander(f"{safe_text(room.get('title'))} • {safe_text(room.get('subject'))}"):
+                    st.caption(
+                        f"Kelas: {', '.join(room.get('targetClasses', []))} • "
+                        f"Status: {'Aktif' if room.get('isActive', True) else 'Ditutup'}"
+                    )
+                    messages = list(
+                        room_doc.reference.collection("messages")
+                        .order_by("createdAt", direction=firestore.Query.DESCENDING)
+                        .limit(100)
+                        .stream()
+                    )
+                    if messages:
+                        st.dataframe(
+                            [{
+                                "Waktu": display_datetime((message.to_dict() or {}).get("createdAt")),
+                                "Pengirim": (message.to_dict() or {}).get("authorName", "-"),
+                                "Pesan": (message.to_dict() or {}).get("message", ""),
+                            } for message in reversed(messages)],
+                            use_container_width=True,
+                            hide_index=True,
+                        )
+                    else:
+                        st.info("Belum ada pesan.")
+                    with st.form(f"reply_discussion_{room_doc.id}", clear_on_submit=True):
+                        reply_message = st.text_area("Balas sebagai guru/administrator", max_chars=2000)
+                        reply_submit = st.form_submit_button("Kirim balasan")
+                    if reply_submit:
+                        try:
+                            _check_content_subject(str(room.get("subject", "")))
+                            if not reply_message.strip():
+                                raise ValueError("Pesan tidak boleh kosong.")
+                            room_doc.reference.collection("messages").add({
+                                "schoolCode": school_code,
+                                "authorId": uid,
+                                "authorName": author_name,
+                                "authorRole": profile.get("role", "teacher"),
+                                "message": reply_message.strip(),
+                                "createdAt": firestore.SERVER_TIMESTAMP,
+                            })
+                            st.success("Balasan berhasil dikirim.")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Balasan gagal dikirim: {exc}")
+                    if st.button(
+                        "Tutup ruang" if room.get("isActive", True) else "Aktifkan ruang",
+                        key=f"toggle_room_{room_doc.id}",
+                    ):
+                        try:
+                            _check_content_subject(str(room.get("subject", "")))
+                            room_doc.reference.update({
+                                "isActive": not room.get("isActive", True),
+                                "updatedAt": firestore.SERVER_TIMESTAMP,
+                            })
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Status ruang gagal diperbarui: {exc}")
+        except Exception as exc:
+            st.error(f"Tidak dapat memuat ruang diskusi: {exc}")
+
+
+# -----------------------------------------------------------------------------
+# ADMINISTRATOR UTAMA: SEKOLAH DAN AKUN LINTAS TENANT
+# -----------------------------------------------------------------------------
+def platform_school_management() -> None:
+    profile = st.session_state.get("admin_profile", {})
+    if profile.get("role") != "platform_admin":
+        st.error("Halaman ini hanya untuk Administrator Utama.")
+        return
+    st.subheader("Pengelolaan seluruh sekolah")
+    st.caption("Administrator Utama dapat membuat sekolah, menentukan ID sekolah, dan membuat akun Administrator, Guru, serta Siswa.")
+    with st.form("platform_create_school", clear_on_submit=True):
+        code = st.text_input("ID / kode sekolah", max_chars=32, placeholder="Contoh: SMA001").strip().upper()
+        name = st.text_input("Nama sekolah")
+        short_name = st.text_input("Nama singkat (opsional)")
+        tagline = st.text_input("Tagline", value="Sistem Ujian Digital")
+        create = st.form_submit_button("Buat sekolah", type="primary", use_container_width=True)
+    if create:
+        if not re.fullmatch(r"[A-Z0-9_-]{3,32}", code) or not name.strip():
+            st.error("ID sekolah harus 3-32 karakter dan nama sekolah wajib diisi.")
+        elif db.collection("schools").document(code).get().exists:
+            st.error("ID sekolah sudah digunakan.")
+        else:
+            db.collection("schools").document(code).set({
+                "schoolCode": code,
+                "schoolName": name.strip(),
+                "shortName": short_name.strip() or name.strip(),
+                "tagline": tagline.strip() or "Sistem Ujian Digital",
+                "logoUrl": "",
+                "isActive": True,
+                "createdBy": st.session_state.get("admin_user_id"),
+                "createdAt": firestore.SERVER_TIMESTAMP,
+                "updatedAt": firestore.SERVER_TIMESTAMP,
+            })
+            st.success(f"Sekolah {name.strip()} ({code}) berhasil dibuat.")
+            st.rerun()
+
+    schools = list(db.collection("schools").order_by("schoolName").stream())
+    st.markdown("#### Daftar sekolah")
+    if schools:
+        st.dataframe([
+            {"ID Sekolah": doc.id, "Nama Sekolah": (doc.to_dict() or {}).get("schoolName", "Sekolah"),
+             "Status": "Aktif" if (doc.to_dict() or {}).get("isActive", True) else "Nonaktif"}
+            for doc in schools
+        ], use_container_width=True, hide_index=True)
+    else:
+        st.info("Belum ada sekolah.")
+
+
 # -----------------------------------------------------------------------------
 # TAMPILAN UTAMA
 # -----------------------------------------------------------------------------
@@ -1732,36 +2202,88 @@ if not is_logged_in():
     login_view()
 else:
     profile = st.session_state["admin_profile"]
-    school_info = current_school_info()
-    role_label = display_role_name(profile.get("role"))
-    st.title("Versatile CBT")
-    st.caption(f"Panel {role_label} • {school_info.get('schoolName', 'Sekolah')} • Kode {current_school_code()} • Firebase Spark")
-
-    with st.sidebar:
-        st.write(f"**{display_person_name(profile.get('fullName'), profile.get('role'))}**")
-        st.caption(display_role_name(profile.get("role")).upper())
-        st.caption(f"{profile.get('email', '')}")
-        if st.button("Keluar", use_container_width=True):
-            st.session_state.clear()
-            st.rerun()
-
-    tab_overview, tab_monitor, tab_accounts, tab_create, tab_manage, tab_results, tab_identity = st.tabs(
-        ["Dashboard", "Pantau Siswa", "Akun", "Buat Ujian", "Kelola Ujian", "Hasil", "Identitas Sekolah"]
-    )
-    with tab_overview:
-        overview()
-    with tab_monitor:
-        live_monitor()
-    with tab_accounts:
-        if profile.get("role") == "super_admin":
-            account_list()
+    role = profile.get("role")
+    if role == "platform_admin":
+        school_docs = list(db.collection("schools").order_by("schoolName").stream())
+        school_map = {doc.id: str((doc.to_dict() or {}).get("schoolName") or doc.id) for doc in school_docs}
+        with st.sidebar:
+            st.write(f"**{display_person_name(profile.get('fullName'), role)}**")
+            st.caption(display_role_name(role).upper())
+            st.caption(profile.get("email", ""))
+            if school_map:
+                current_code = st.session_state.get("platform_active_school_code") or profile.get("schoolCode")
+                if current_code not in school_map:
+                    current_code = next(iter(school_map))
+                st.session_state["platform_active_school_code"] = st.selectbox(
+                    "Sekolah aktif",
+                    list(school_map),
+                    index=list(school_map).index(current_code),
+                    format_func=lambda code: f"{code} • {school_map[code]}",
+                    key="platform_school_selector",
+                )
+            if st.button("Keluar", use_container_width=True):
+                st.session_state.clear()
+                st.rerun()
+        if not school_map:
+            st.title("Versatile CBT • Administrator Utama")
+            platform_school_management()
         else:
-            st.info("Pengelolaan akun hanya tersedia untuk Administrator.")
-    with tab_create:
-        exam_creation()
-    with tab_manage:
-        exam_management()
-    with tab_results:
-        results_view()
-    with tab_identity:
-        school_identity()
+            school_info = current_school_info()
+            st.title("Versatile CBT")
+            st.caption(f"Panel Administrator Utama • {school_info.get('schoolName', 'Sekolah')} • Kode {current_school_code()} • Firebase Spark")
+            tab_overview, tab_monitor, tab_accounts, tab_create, tab_manage, tab_results, tab_communication, tab_identity, tab_schools = st.tabs(
+                ["Dashboard", "Pantau Siswa", "Akun", "Buat Ujian", "Kelola Ujian", "Hasil", "Tugas & Komunikasi", "Identitas Sekolah", "Kelola Semua Sekolah"]
+            )
+            with tab_overview:
+                overview()
+            with tab_monitor:
+                live_monitor()
+            with tab_accounts:
+                account_list()
+            with tab_create:
+                exam_creation()
+            with tab_manage:
+                exam_management()
+            with tab_results:
+                results_view()
+            with tab_communication:
+                communication_management()
+            with tab_identity:
+                school_identity()
+            with tab_schools:
+                platform_school_management()
+    else:
+        school_info = current_school_info()
+        st.title("Versatile CBT")
+        role_label = display_role_name(profile.get("role"))
+        st.caption(f"Panel {role_label} • {school_info.get('schoolName', 'Sekolah')} • Kode {current_school_code()} • Firebase Spark")
+        with st.sidebar:
+            st.write(f"**{display_person_name(profile.get('fullName'), profile.get('role'))}**")
+            st.caption(display_role_name(profile.get("role")).upper())
+            st.caption(f"{profile.get('email', '')}")
+            if st.button("Keluar", use_container_width=True):
+                st.session_state.clear()
+                st.rerun()
+
+        tab_overview, tab_monitor, tab_accounts, tab_create, tab_manage, tab_results, tab_communication, tab_identity = st.tabs(
+            ["Dashboard", "Pantau Siswa", "Akun", "Buat Ujian", "Kelola Ujian", "Hasil", "Tugas & Komunikasi", "Identitas Sekolah"]
+        )
+        with tab_overview:
+            overview()
+        with tab_monitor:
+            live_monitor()
+        with tab_accounts:
+            if profile.get("role") in ("admin", "super_admin"):
+                account_list()
+            else:
+                st.info("Pengelolaan akun hanya tersedia untuk Administrator.")
+        with tab_create:
+            exam_creation()
+        with tab_manage:
+            exam_management()
+        with tab_results:
+            results_view()
+        with tab_communication:
+            communication_management()
+        with tab_identity:
+            school_identity()
