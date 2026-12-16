@@ -1,5 +1,5 @@
 {
   "latestVersion": "2.3.0",
-  "latestBuildNumber": 35,
-  "releaseNotes": "Versatile CBT 2.3.0+35: final Flutter analyzer cleanup."
+  "latestBuildNumber": 36,
+  "releaseNotes": "Versatile CBT 2.3.0+36: navigasi siswa dan perbaikan akses Firestore."
 }

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -138,11 +139,8 @@ def main() -> int:
             )
         copied[collection_name] = count
 
-    version_payload = {
-        "latestVersion": "2.3.0",
-        "latestBuildNumber": 31,
-        "releaseNotes": "Versatile CBT 2.3.0+27",
-    }
+    version_config_path = Path(__file__).resolve().parents[1] / "firestore.version-config.json"
+    version_payload = json.loads(version_config_path.read_text(encoding="utf-8"))
     if not args.dry_run:
         target_db.collection("appConfig").document("version").set(version_payload)
 
