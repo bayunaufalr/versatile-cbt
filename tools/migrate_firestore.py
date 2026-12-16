@@ -140,7 +140,7 @@ def main() -> int:
 
     version_payload = {
         "latestVersion": "2.3.0",
-        "latestBuildNumber": 27,
+        "latestBuildNumber": 30,
         "releaseNotes": "Versatile CBT 2.3.0+27",
     }
     if not args.dry_run:

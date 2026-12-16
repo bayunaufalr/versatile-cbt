@@ -1,7 +1,7 @@
 name: versatile_cbt
 description: Versatile CBT - platform ujian digital multi-sekolah.
 publish_to: "none"
-version: 2.3.0+28
+version: 2.3.0+30
 environment:
   sdk: ">=3.9.0 <4.0.0"
 

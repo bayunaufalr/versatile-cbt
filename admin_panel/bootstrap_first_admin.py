@@ -1,4 +1,4 @@
-"""Membuat Super Admin pertama untuk satu tenant/sekolah.
+"""Membuat Administrator pertama untuk satu tenant/sekolah.
 
 Akun harus lebih dahulu dibuat pada Firebase Authentication. Skrip ini
 kemudian membuat profil users/{uid} dan schools/{schoolCode}.
@@ -53,7 +53,7 @@ def initialize_firebase(settings: dict) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Provision Super Admin Versatile CBT untuk satu sekolah.")
+    parser = argparse.ArgumentParser(description="Provision Administrator Versatile CBT untuk satu sekolah.")
     parser.add_argument("email", nargs="?", help="Email akun yang sudah dibuat di Firebase Authentication")
     parser.add_argument("--school-code", help="Kode unik sekolah, 3-32 karakter: huruf, angka, _ atau -")
     parser.add_argument("--school-name", help="Nama sekolah yang akan ditampilkan")
@@ -99,7 +99,7 @@ def main() -> None:
         "role": "super_admin",
         "email": email,
         "username": email,
-        "fullName": user.display_name or "Super Admin",
+        "fullName": user.display_name or "Administrator",
         "studentNumber": None,
         "className": None,
         "subjects": [],
@@ -107,7 +107,7 @@ def main() -> None:
         "createdAt": firestore.SERVER_TIMESTAMP,
     }, merge=True)
     auth.set_custom_user_claims(user.uid, {"role": "super_admin", "schoolCode": school_code})
-    print(f"Super Admin berhasil disiapkan untuk {school_name} ({school_code}). UID: {user.uid}")
+    print(f"Administrator berhasil disiapkan untuk {school_name} ({school_code}). UID: {user.uid}")
 
 
 if __name__ == "__main__":

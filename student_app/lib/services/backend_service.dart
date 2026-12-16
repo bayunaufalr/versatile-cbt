@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:crypto/crypto.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 
 import 'app_version_service.dart';
 
@@ -90,7 +91,7 @@ class BackendService {
           (profile['subjects'] is! List ||
               (profile['subjects'] as List).isEmpty)) {
         throw Exception(
-          'Akun guru belum diberi mata pelajaran. Hubungi Super Admin.',
+          'Akun guru belum diberi mata pelajaran. Hubungi Administrator.',
         );
       }
 
@@ -514,7 +515,8 @@ class BackendService {
     final cleaned = <String, dynamic>{};
     for (final entry in answers.entries) {
       final answer = entry.value;
-      final supported = answer is String ||
+      final supported =
+          answer is String ||
           answer is bool ||
           answer is num ||
           answer is List ||
@@ -708,6 +710,107 @@ class BackendService {
       'createdAt': FieldValue.serverTimestamp(),
       'clientAt': Timestamp.now(),
     });
+  }
+
+  /// Membuat akun Authentication siswa tanpa mengganti sesi administrator.
+  /// Authentication dibuat melalui FirebaseApp sekunder, sedangkan profil
+  /// Firestore ditulis menggunakan sesi administrator pada aplikasi utama.
+  static Future<void> createStudentAccount({
+    required String fullName,
+    required String email,
+    required String password,
+    required String studentNumber,
+    required String className,
+  }) async {
+    final administrator = _auth.currentUser;
+    if (administrator == null) {
+      throw StateError(
+        'Sesi administrator sudah berakhir. Silakan login kembali.',
+      );
+    }
+
+    final administratorSnapshot = await _db
+        .collection('users')
+        .doc(administrator.uid)
+        .get();
+    final administratorProfile = administratorSnapshot.data();
+    if (administratorProfile == null ||
+        !{'admin', 'super_admin'}.contains(administratorProfile['role'])) {
+      throw StateError('Hanya Administrator yang dapat membuat akun siswa.');
+    }
+
+    final schoolCode =
+        administratorProfile['schoolCode']?.toString().trim() ?? '';
+    if (schoolCode.isEmpty) {
+      throw StateError('Kode sekolah Administrator tidak ditemukan.');
+    }
+
+    final normalizedName = fullName.trim();
+    final normalizedEmail = email.trim().toLowerCase();
+    final normalizedStudentNumber = studentNumber.trim();
+    final normalizedClassName = className.trim();
+    if (normalizedName.isEmpty ||
+        !normalizedEmail.contains('@') ||
+        password.length < 8 ||
+        normalizedStudentNumber.isEmpty ||
+        normalizedClassName.isEmpty) {
+      throw ArgumentError(
+        'Lengkapi nama, e-mail, password minimal 8 karakter, nomor siswa, dan kelas.',
+      );
+    }
+
+    final secondaryAppName =
+        'versatile-student-${DateTime.now().microsecondsSinceEpoch}';
+    final secondaryApp = await Firebase.initializeApp(
+      name: secondaryAppName,
+      options: Firebase.app().options,
+    );
+    final secondaryAuth = FirebaseAuth.instanceFor(app: secondaryApp);
+    User? newUser;
+    try {
+      final credential = await secondaryAuth.createUserWithEmailAndPassword(
+        email: normalizedEmail,
+        password: password,
+      );
+      newUser = credential.user;
+      if (newUser == null) {
+        throw StateError(
+          'Firebase Authentication tidak mengembalikan akun baru.',
+        );
+      }
+
+      await _db.collection('users').doc(newUser.uid).set({
+        'schoolCode': schoolCode,
+        'role': 'student',
+        'email': normalizedEmail,
+        'username': normalizedStudentNumber,
+        'fullName': normalizedName,
+        'studentNumber': normalizedStudentNumber,
+        'className': normalizedClassName,
+        'subjects': <String>[],
+        'kioskEnabled': false,
+        'createdBy': administrator.uid,
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {
+      // Jika profil Firestore gagal dibuat, jangan tinggalkan akun Auth yatim.
+      if (newUser != null) {
+        try {
+          await newUser.delete();
+        } catch (_) {
+          // Error asli tetap diteruskan agar penyebab utama terlihat.
+        }
+      }
+      rethrow;
+    } finally {
+      try {
+        await secondaryAuth.signOut();
+      } catch (_) {
+        // Pembersihan sesi sekunder bersifat best-effort.
+      }
+      await secondaryApp.delete();
+    }
   }
 
   static Future<void> setKioskPreference(bool enabled) async {

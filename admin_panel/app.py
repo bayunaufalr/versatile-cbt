@@ -21,6 +21,7 @@ from question_import import (
     normalize_exam, import_exam_document, export_exam_json, export_exam_docx, export_exam_pdf,
 )
 from scoring import grade_exam
+from role_labels import display_person_name, display_role_name
 
 TIMEZONE = ZoneInfo("Asia/Jakarta")
 IDENTITY_URL = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword"
@@ -330,7 +331,7 @@ def account_list() -> None:
                 "Username": data.get("username"),
                 "Nomor peserta": data.get("studentNumber"),
                 "Kelas": data.get("className"),
-                "Peran": data.get("role"),
+                "Peran": display_role_name(data.get("role")),
                 "Kiosk Mode": data.get("kioskEnabled", False),
             })
         if rows:
@@ -1690,7 +1691,7 @@ def school_identity() -> None:
     st.write("Identitas ini hanya mengubah nama dan logo yang ditampilkan. Data ujian, siswa, guru, dan hasil tetap dipisahkan menggunakan kode sekolah.")
 
     if profile.get("role") != "super_admin":
-        st.info("Hanya Super Admin sekolah yang dapat mengubah identitas ini.")
+        st.info("Hanya Administrator sekolah yang dapat mengubah identitas ini.")
         st.write(f"**Nama sekolah:** {info.get('schoolName', 'Sekolah')}")
         st.write(f"**Tagline:** {info.get('tagline', 'Sistem Ujian Digital')}")
         if info.get("logoUrl"):
@@ -1732,13 +1733,13 @@ if not is_logged_in():
 else:
     profile = st.session_state["admin_profile"]
     school_info = current_school_info()
-    role_label = "Super Admin" if profile.get("role") == "super_admin" else "Guru"
+    role_label = display_role_name(profile.get("role"))
     st.title("Versatile CBT")
     st.caption(f"Panel {role_label} • {school_info.get('schoolName', 'Sekolah')} • Kode {current_school_code()} • Firebase Spark")
 
     with st.sidebar:
-        st.write(f"**{profile.get('fullName', 'Pengguna')}**")
-        st.caption(profile["role"].upper())
+        st.write(f"**{display_person_name(profile.get('fullName'), profile.get('role'))}**")
+        st.caption(display_role_name(profile.get("role")).upper())
         st.caption(f"{profile.get('email', '')}")
         if st.button("Keluar", use_container_width=True):
             st.session_state.clear()
@@ -1755,7 +1756,7 @@ else:
         if profile.get("role") == "super_admin":
             account_list()
         else:
-            st.info("Pengelolaan akun hanya tersedia untuk Super Admin.")
+            st.info("Pengelolaan akun hanya tersedia untuk Administrator.")
     with tab_create:
         exam_creation()
     with tab_manage:

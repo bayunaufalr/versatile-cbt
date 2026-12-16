@@ -54,11 +54,21 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/attempts/$(attemptId)).data;
     }
 
+    function canAccessAttemptData(attempt) {
+      return signedIn()
+        && myProfile().schoolCode == attempt.schoolCode
+        && (
+          myProfile().role in ['admin', 'super_admin']
+          || (
+            myProfile().role == 'teacher'
+            && myProfile().subjects is list
+            && attempt.subject in myProfile().subjects
+          )
+        );
+    }
+
     function canAccessAttempt(attemptId) {
-      let attempt = attemptData(attemptId);
-      return sameSchool(attempt.schoolCode)
-        && isStaff()
-        && canAccessSubject(attempt.subject);
+      return canAccessAttemptData(attemptData(attemptId));
     }
 
     function configuredMinimumDuration(examId) {
@@ -89,12 +99,35 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if signedIn() && request.auth.uid == userId;
+      allow get: if signedIn() && request.auth.uid == userId
+        || (
+          signedIn()
+          && isStaff()
+          && myProfile().schoolCode == resource.data.schoolCode
+          && (isAdmin() || canAccessSubject(resource.data.subject))
+        );
       allow list: if signedIn()
         && isStaff()
         && myProfile().schoolCode == resource.data.schoolCode
         && (isAdmin() || canAccessSubject(resource.data.subject));
-      allow create, delete: if false;
+      allow create: if signedIn()
+        && isAdmin()
+        && myProfile().schoolCode == request.resource.data.schoolCode
+        && request.resource.data.role == 'student'
+        && request.resource.data.fullName is string
+        && request.resource.data.email is string
+        && request.resource.data.username is string
+        && request.resource.data.studentNumber is string
+        && request.resource.data.className is string
+        && request.resource.data.kioskEnabled == false
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.subjects is list
+        && request.resource.data.keys().hasOnly([
+          'schoolCode', 'role', 'email', 'username', 'fullName',
+          'studentNumber', 'className', 'subjects', 'kioskEnabled',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]);
+      allow delete: if false;
       allow update: if (
           signedIn()
           && request.auth.uid == userId
@@ -159,7 +192,7 @@ service cloud.firestore {
     match /attempts/{attemptId} {
       allow get, list: if (
           isStudent() && resource.data.studentId == request.auth.uid
-        ) || canAccessAttempt(attemptId);
+        ) || canAccessAttemptData(resource.data);
 
       allow create: if isStudent()
         && request.resource.data.studentId == request.auth.uid
@@ -195,7 +228,7 @@ service cloud.firestore {
             || request.time >= get(/databases/$(database)/documents/exams/$(resource.data.examId)).data.endsAt
           )
         ) || (
-          canAccessAttempt(attemptId)
+          canAccessAttemptData(resource.data)
           && resource.data.status == 'in_progress'
           && request.resource.data.status == 'force_ended'
           && request.resource.data.endedBy == request.auth.uid
