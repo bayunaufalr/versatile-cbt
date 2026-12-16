@@ -84,17 +84,26 @@ service cloud.firestore {
         : exam.durationMinutes;
     }
 
+    // Hak baca siswa dipisahkan dari hak baca staf agar pemeriksaan tenant,
+    // status publikasi, dan kelas tujuan dinilai secara eksplisit.
+    function studentCanReadClassContent(data) {
+      return signedIn()
+        && myProfile().role == 'student'
+        && data.schoolCode == myProfile().schoolCode
+        && data.isPublished == true
+        && data.targetClasses is list
+        && myProfile().className in data.targetClasses;
+    }
+
+    function staffCanReadClassContent(data) {
+      return isStaff()
+        && sameSchool(data.schoolCode)
+        && canAccessSubject(data.subject);
+    }
+
     function canReadClassContent(data) {
-      return sameSchool(data.schoolCode) && (
-        isAdmin()
-        || (isTeacher() && canAccessSubject(data.subject))
-        || (
-          isStudent()
-          && data.isPublished == true
-          && data.targetClasses is list
-          && myProfile().className in data.targetClasses
-        )
-      );
+      return studentCanReadClassContent(data)
+        || staffCanReadClassContent(data);
     }
 
     function canManageClassContent(data) {
@@ -103,18 +112,25 @@ service cloud.firestore {
         && canAccessSubject(data.subject);
     }
 
+    function studentCanReadDiscussionRoom(room) {
+      return signedIn()
+        && myProfile().role == 'student'
+        && room.schoolCode == myProfile().schoolCode
+        && room.isActive == true
+        && room.targetClasses is list
+        && myProfile().className in room.targetClasses;
+    }
+
+    function staffCanReadDiscussionRoom(room) {
+      return isStaff()
+        && sameSchool(room.schoolCode)
+        && canAccessSubject(room.subject);
+    }
+
     function canReadDiscussionRoom(roomId) {
       let room = get(/databases/$(database)/documents/discussionRooms/$(roomId)).data;
-      return sameSchool(room.schoolCode) && (
-        isAdmin()
-        || (isTeacher() && canAccessSubject(room.subject))
-        || (
-          isStudent()
-          && room.isActive == true
-          && room.targetClasses is list
-          && myProfile().className in room.targetClasses
-        )
-      );
+      return staffCanReadDiscussionRoom(room)
+        || studentCanReadDiscussionRoom(room);
     }
 
     function canAccessSubmission(data) {
@@ -551,16 +567,8 @@ service cloud.firestore {
     }
 
     match /discussionRooms/{roomId} {
-      allow get, list: if sameSchool(resource.data.schoolCode) && (
-        isAdmin()
-        || (isTeacher() && canAccessSubject(resource.data.subject))
-        || (
-          isStudent()
-          && resource.data.isActive == true
-          && resource.data.targetClasses is list
-          && myProfile().className in resource.data.targetClasses
-        )
-      );
+      allow get, list: if staffCanReadDiscussionRoom(resource.data)
+        || studentCanReadDiscussionRoom(resource.data);
       allow create: if canManageClassContent(request.resource.data)
         && request.resource.data.title is string
         && request.resource.data.targetClasses is list

@@ -390,17 +390,19 @@ class _DashboardPageState extends State<DashboardPage> {
     });
   }
 
-  Future<void> _scrollTo(GlobalKey key) {
-    final navigator = Navigator.of(context);
-    return _scrollToAfterMenuCloses(navigator, key);
+  Future<void> _closeDrawerIfOpen() async {
+    final scaffold = _scaffoldKey.currentState;
+    if (scaffold?.isDrawerOpen != true) return;
+
+    // Tutup drawer melalui Scaffold, bukan Navigator.maybePop().
+    // maybePop() akan memicu PopScope dashboard yang memang mencegah pop
+    // dan menampilkan dialog keluar aplikasi.
+    scaffold!.closeDrawer();
+    await Future<void>.delayed(const Duration(milliseconds: 260));
   }
 
-  Future<void> _scrollToAfterMenuCloses(
-    NavigatorState navigator,
-    GlobalKey key,
-  ) async {
-    await navigator.maybePop();
-    await Future<void>.delayed(const Duration(milliseconds: 80));
+  Future<void> _scrollTo(GlobalKey key) async {
+    await _closeDrawerIfOpen();
     if (!mounted) return;
     final targetContext = key.currentContext;
     if (targetContext == null || !targetContext.mounted) return;
@@ -413,7 +415,7 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   Future<void> _scrollToTop() async {
-    await Navigator.of(context).maybePop();
+    await _closeDrawerIfOpen();
     if (!mounted || !_scrollController.hasClients) return;
     await _scrollController.animateTo(
       0,
@@ -864,8 +866,13 @@ class _DashboardPageState extends State<DashboardPage> {
             children: [
               for (var index = 0; index < docs.length; index++) ...[
                 ListTile(
-                  leading: const Icon(Icons.assignment_outlined, color: warnaUtama),
-                  title: Text(docs[index].data()['title']?.toString() ?? 'Penugasan'),
+                  leading: const Icon(
+                    Icons.assignment_outlined,
+                    color: warnaUtama,
+                  ),
+                  title: Text(
+                    docs[index].data()['title']?.toString() ?? 'Penugasan',
+                  ),
                   subtitle: Text(
                     '${docs[index].data()['subject'] ?? 'Umum'} • ${docs[index].data()['createdByName'] ?? 'Guru'}',
                   ),
@@ -956,15 +963,21 @@ class _DashboardPageState extends State<DashboardPage> {
             return _buildEmptyState(
               icon: Icons.notifications_none_rounded,
               message: 'Belum ada pengumuman.',
-              detail: 'Informasi dari administrator atau guru akan tampil di sini.',
+              detail:
+                  'Informasi dari administrator atau guru akan tampil di sini.',
             );
           }
           return Column(
             children: [
               for (var index = 0; index < docs.length; index++) ...[
                 ListTile(
-                  leading: const Icon(Icons.notifications_active_outlined, color: warnaUtama),
-                  title: Text(docs[index].data()['title']?.toString() ?? 'Informasi'),
+                  leading: const Icon(
+                    Icons.notifications_active_outlined,
+                    color: warnaUtama,
+                  ),
+                  title: Text(
+                    docs[index].data()['title']?.toString() ?? 'Informasi',
+                  ),
                   subtitle: Text(
                     '${docs[index].data()['message'] ?? ''}\n${docs[index].data()['createdByName'] ?? 'Guru/Admin'}',
                   ),
@@ -1019,7 +1032,9 @@ class _DashboardPageState extends State<DashboardPage> {
               for (var index = 0; index < docs.length; index++) ...[
                 ListTile(
                   leading: const Icon(Icons.forum_outlined, color: warnaUtama),
-                  title: Text(docs[index].data()['title']?.toString() ?? 'Diskusi'),
+                  title: Text(
+                    docs[index].data()['title']?.toString() ?? 'Diskusi',
+                  ),
                   subtitle: Text(
                     '${docs[index].data()['subject'] ?? 'Umum'} • ${docs[index].data()['createdByName'] ?? 'Guru'}',
                   ),
