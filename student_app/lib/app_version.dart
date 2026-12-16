@@ -6,7 +6,7 @@ class AppVersion {
   AppVersion._();
 
   static const String versionName = '2.3.0';
-  static const int buildNumber = 27;
+  static const int buildNumber = 28;
 
   static bool matchesRemote({
     required String latestVersion,

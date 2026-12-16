@@ -28,16 +28,27 @@ class MainActivity : FlutterActivity() {
             val callback = Activity.ScreenCaptureCallback {
                 securityChannel?.invokeMethod("screen_capture_detected", null)
             }
-            screenCaptureCallback = callback
-            registerScreenCaptureCallback(mainExecutor, callback)
+            try {
+                registerScreenCaptureCallback(mainExecutor, callback)
+                screenCaptureCallback = callback
+            } catch (_: SecurityException) {
+                // Deteksi screenshot adalah fitur tambahan. Jika perangkat atau
+                // instalasi tidak memberikan izin, aplikasi tetap harus berjalan.
+                securityChannel?.invokeMethod("screen_capture_unavailable", null)
+            }
         }
     }
 
     override fun onStop() {
         if (Build.VERSION.SDK_INT >= 34) {
             screenCaptureCallback?.let { callback ->
-                unregisterScreenCaptureCallback(callback)
-                screenCaptureCallback = null
+                try {
+                    unregisterScreenCaptureCallback(callback)
+                } catch (_: SecurityException) {
+                    // Jangan biarkan kegagalan unregister menghentikan aplikasi.
+                } finally {
+                    screenCaptureCallback = null
+                }
             }
         }
         super.onStop()

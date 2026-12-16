@@ -1,5 +1,5 @@
 {
   "latestVersion": "2.3.0",
-  "latestBuildNumber": 27,
-  "releaseNotes": "Versatile CBT 2.3.0+27: penyempurnaan multi-tenant, panel admin Android, tipe soal dan penilaian."
+  "latestBuildNumber": 28,
+  "releaseNotes": "Versatile CBT 2.3.0+28: perbaikan izin deteksi screenshot Android dan stabilitas startup."
 }
