@@ -390,19 +390,17 @@ class _DashboardPageState extends State<DashboardPage> {
     });
   }
 
-  Future<void> _closeDrawerIfOpen() async {
-    final scaffold = _scaffoldKey.currentState;
-    if (scaffold?.isDrawerOpen != true) return;
-
-    // Tutup drawer melalui Scaffold, bukan Navigator.maybePop().
-    // maybePop() akan memicu PopScope dashboard yang memang mencegah pop
-    // dan menampilkan dialog keluar aplikasi.
-    scaffold!.closeDrawer();
-    await Future<void>.delayed(const Duration(milliseconds: 260));
+  Future<void> _scrollTo(GlobalKey key) {
+    final navigator = Navigator.of(context);
+    return _scrollToAfterMenuCloses(navigator, key);
   }
 
-  Future<void> _scrollTo(GlobalKey key) async {
-    await _closeDrawerIfOpen();
+  Future<void> _scrollToAfterMenuCloses(
+    NavigatorState navigator,
+    GlobalKey key,
+  ) async {
+    await navigator.maybePop();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
     if (!mounted) return;
     final targetContext = key.currentContext;
     if (targetContext == null || !targetContext.mounted) return;
@@ -415,7 +413,7 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   Future<void> _scrollToTop() async {
-    await _closeDrawerIfOpen();
+    await Navigator.of(context).maybePop();
     if (!mounted || !_scrollController.hasClients) return;
     await _scrollController.animateTo(
       0,
@@ -837,10 +835,7 @@ class _DashboardPageState extends State<DashboardPage> {
       actionLabel: 'Lihat semua',
       onAction: _showTaskNotice,
       child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: BackendService.watchStudentAssignments(
-          schoolCode: _profile['school_code']?.toString() ?? '',
-          className: _profile['class_name']?.toString() ?? '',
-        ),
+        stream: BackendService.watchStudentAssignments(),
         builder: (context, snapshot) {
           if (snapshot.hasError) {
             return _buildEmptyState(
@@ -940,10 +935,7 @@ class _DashboardPageState extends State<DashboardPage> {
       actionLabel: 'Lihat semua',
       onAction: _showNoNotifications,
       child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: BackendService.watchStudentNotifications(
-          schoolCode: _profile['school_code']?.toString() ?? '',
-          className: _profile['class_name']?.toString() ?? '',
-        ),
+        stream: BackendService.watchStudentNotifications(),
         builder: (context, snapshot) {
           if (snapshot.hasError) {
             return _buildEmptyState(
@@ -1001,10 +993,7 @@ class _DashboardPageState extends State<DashboardPage> {
       actionLabel: 'Lihat semua',
       onAction: _showDiscussionNotice,
       child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: BackendService.watchStudentDiscussionRooms(
-          schoolCode: _profile['school_code']?.toString() ?? '',
-          className: _profile['class_name']?.toString() ?? '',
-        ),
+        stream: BackendService.watchStudentDiscussionRooms(),
         builder: (context, snapshot) {
           if (snapshot.hasError) {
             return _buildEmptyState(

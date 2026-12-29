@@ -1119,44 +1119,91 @@ class BackendService {
     });
   }
 
-  static Stream<QuerySnapshot<Map<String, dynamic>>> watchStudentAssignments({
-    required String schoolCode,
-    required String className,
+  /// Memuat konten siswa memakai schoolCode dan className langsung dari
+  /// dokumen profil Firestore milik akun yang sedang login.
+  ///
+  /// Ini sengaja tidak memakai salinan profile map dari halaman. Firestore
+  /// Rules membandingkan nilai query dengan users/{uid}; mengambil nilai dari
+  /// dokumen yang sama mencegah perbedaan tipe, spasi, atau data profil lama.
+  static Stream<QuerySnapshot<Map<String, dynamic>>> _watchStudentClassContent({
+    required String collection,
+    required String statusField,
+    required String orderByField,
+    bool descending = false,
   }) {
-    return _db
-        .collection('assignments')
-        .where('schoolCode', isEqualTo: schoolCode)
-        .where('targetClasses', arrayContains: className)
-        .where('isPublished', isEqualTo: true)
-        .orderBy('dueAt')
-        .snapshots();
+    final user = _auth.currentUser;
+    if (user == null) {
+      return Stream<QuerySnapshot<Map<String, dynamic>>>.error(
+        StateError('Sesi login sudah berakhir. Silakan login kembali.'),
+      );
+    }
+
+    return _db.collection('users').doc(user.uid).snapshots().asyncExpand((
+      profileSnapshot,
+    ) {
+      final profile = profileSnapshot.data();
+      if (profile == null) {
+        return Stream<QuerySnapshot<Map<String, dynamic>>>.error(
+          StateError('Profil siswa tidak ditemukan di Firestore.'),
+        );
+      }
+      if (profile['role'] != 'student') {
+        return Stream<QuerySnapshot<Map<String, dynamic>>>.error(
+          StateError('Akun yang login bukan akun siswa.'),
+        );
+      }
+
+      // Gunakan nilai mentah agar tipe String/angka dan spasi tetap sama
+      // dengan nilai yang dibaca Firestore Rules dari dokumen profil.
+      final profileSchoolCode = profile['schoolCode'];
+      final profileClassName = profile['className'];
+      if (profileSchoolCode == null ||
+          profileSchoolCode.toString().trim().isEmpty ||
+          profileClassName is! String ||
+          profileClassName.trim().isEmpty) {
+        return Stream<QuerySnapshot<Map<String, dynamic>>>.error(
+          StateError(
+            'Kode sekolah atau kelas pada profil siswa belum lengkap.',
+          ),
+        );
+      }
+
+      return _db
+          .collection(collection)
+          .where('schoolCode', isEqualTo: profileSchoolCode)
+          .where('targetClasses', arrayContains: profileClassName)
+          .where(statusField, isEqualTo: true)
+          .orderBy(orderByField, descending: descending)
+          .snapshots();
+    });
   }
 
-  static Stream<QuerySnapshot<Map<String, dynamic>>> watchStudentNotifications({
-    required String schoolCode,
-    required String className,
-  }) {
-    return _db
-        .collection('notifications')
-        .where('schoolCode', isEqualTo: schoolCode)
-        .where('targetClasses', arrayContains: className)
-        .where('isPublished', isEqualTo: true)
-        .orderBy('createdAt', descending: true)
-        .snapshots();
+  static Stream<QuerySnapshot<Map<String, dynamic>>> watchStudentAssignments() {
+    return _watchStudentClassContent(
+      collection: 'assignments',
+      statusField: 'isPublished',
+      orderByField: 'dueAt',
+    );
   }
 
   static Stream<QuerySnapshot<Map<String, dynamic>>>
-  watchStudentDiscussionRooms({
-    required String schoolCode,
-    required String className,
-  }) {
-    return _db
-        .collection('discussionRooms')
-        .where('schoolCode', isEqualTo: schoolCode)
-        .where('targetClasses', arrayContains: className)
-        .where('isActive', isEqualTo: true)
-        .orderBy('createdAt', descending: true)
-        .snapshots();
+  watchStudentNotifications() {
+    return _watchStudentClassContent(
+      collection: 'notifications',
+      statusField: 'isPublished',
+      orderByField: 'createdAt',
+      descending: true,
+    );
+  }
+
+  static Stream<QuerySnapshot<Map<String, dynamic>>>
+  watchStudentDiscussionRooms() {
+    return _watchStudentClassContent(
+      collection: 'discussionRooms',
+      statusField: 'isActive',
+      orderByField: 'createdAt',
+      descending: true,
+    );
   }
 
   static Stream<QuerySnapshot<Map<String, dynamic>>> watchDiscussionMessages(

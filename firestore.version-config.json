@@ -1,5 +1,5 @@
 {
   "latestVersion": "2.3.0",
-  "latestBuildNumber": 37,
-  "releaseNotes": "Versatile CBT 2.3.0+37: penyelarasan konteks sekolah untuk penugasan, notifikasi, dan ruang diskusi."
+  "latestBuildNumber": 39,
+  "releaseNotes": "Versatile CBT 2.3.0+39: perbaikan lint pada halaman komunikasi siswa tanpa mengubah perilaku fitur."
 }

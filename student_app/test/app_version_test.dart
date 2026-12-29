@@ -7,19 +7,23 @@ void main() {
     'Aplikasi hanya cocok dengan versi dan build terbaru yang sama persis',
     () {
       expect(
-        AppVersion.matchesRemote(latestVersion: '2.3.0', latestBuildNumber: 37),
+        AppVersion.matchesRemote(latestVersion: '2.3.0', latestBuildNumber: 39),
         isTrue,
+      );
+      expect(
+        AppVersion.matchesRemote(latestVersion: '2.3.0', latestBuildNumber: 38),
+        isFalse,
+      );
+      expect(
+        AppVersion.matchesRemote(latestVersion: '2.3.0', latestBuildNumber: 37),
+        isFalse,
       );
       expect(
         AppVersion.matchesRemote(latestVersion: '2.3.0', latestBuildNumber: 36),
         isFalse,
       );
       expect(
-        AppVersion.matchesRemote(latestVersion: '2.3.0', latestBuildNumber: 35),
-        isFalse,
-      );
-      expect(
-        AppVersion.matchesRemote(latestVersion: '2.3.1', latestBuildNumber: 37),
+        AppVersion.matchesRemote(latestVersion: '2.3.1', latestBuildNumber: 38),
         isFalse,
       );
     },

@@ -62,10 +62,7 @@ class _AssignmentAdminTab extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _AdminContentForm(
-            kind: _AdminContentKind.assignment,
-            schoolCode: schoolCode,
-          ),
+          _AdminContentForm(kind: _AdminContentKind.assignment, schoolCode: schoolCode),
           const SizedBox(height: 18),
           const Text(
             'Penugasan yang diterbitkan',
@@ -402,10 +399,7 @@ class _NotificationAdminTab extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _AdminContentForm(
-            kind: _AdminContentKind.notification,
-            schoolCode: schoolCode,
-          ),
+          _AdminContentForm(kind: _AdminContentKind.notification, schoolCode: schoolCode),
           const SizedBox(height: 18),
           const Text(
             'Notifikasi yang diterbitkan',
@@ -475,10 +469,7 @@ class _DiscussionAdminTab extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _AdminContentForm(
-            kind: _AdminContentKind.discussion,
-            schoolCode: schoolCode,
-          ),
+          _AdminContentForm(kind: _AdminContentKind.discussion, schoolCode: schoolCode),
           const SizedBox(height: 18),
           const Text(
             'Ruang diskusi',

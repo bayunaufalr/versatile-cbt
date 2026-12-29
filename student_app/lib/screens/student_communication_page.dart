@@ -1,5 +1,4 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../app_theme.dart';
@@ -14,9 +13,6 @@ class StudentCommunicationPage extends StatelessWidget {
 
   final Map<String, dynamic> profile;
   final int initialTabIndex;
-
-  String get _schoolCode => profile['school_code']?.toString() ?? '';
-  String get _className => profile['class_name']?.toString() ?? '';
 
   @override
   Widget build(BuildContext context) {
@@ -39,13 +35,9 @@ class StudentCommunicationPage extends StatelessWidget {
         ),
         body: TabBarView(
           children: [
-            _AssignmentList(schoolCode: _schoolCode, className: _className),
-            _NotificationList(schoolCode: _schoolCode, className: _className),
-            _DiscussionRoomList(
-              schoolCode: _schoolCode,
-              className: _className,
-              profile: profile,
-            ),
+            const _AssignmentList(),
+            const _NotificationList(),
+            _DiscussionRoomList(profile: profile),
           ],
         ),
       ),
@@ -54,18 +46,12 @@ class StudentCommunicationPage extends StatelessWidget {
 }
 
 class _AssignmentList extends StatelessWidget {
-  const _AssignmentList({required this.schoolCode, required this.className});
-
-  final String schoolCode;
-  final String className;
+  const _AssignmentList();
 
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: BackendService.watchStudentAssignments(
-        schoolCode: schoolCode,
-        className: className,
-      ),
+      stream: BackendService.watchStudentAssignments(),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return _LoadMessage(
@@ -130,8 +116,6 @@ class _AssignmentDetail extends StatefulWidget {
 class _AssignmentDetailState extends State<_AssignmentDetail> {
   final TextEditingController _answerController = TextEditingController();
   bool _saving = false;
-  List<PlatformFile> _pickedAttachments = [];
-  final Map<PlatformFile, int> _pickedAttachmentSizes = {};
   String? _loadedSubmissionId;
 
   @override
@@ -140,101 +124,25 @@ class _AssignmentDetailState extends State<_AssignmentDetail> {
     super.dispose();
   }
 
-  Future<void> _pickAttachments() async {
-    try {
-      final selectedFiles = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: const ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png'],
-      );
-      if (!mounted || selectedFiles.isEmpty) {
-        return;
-      }
-
-      final configuredMaxFiles =
-          (widget.assignment['maxAttachments'] as num?)?.toInt() ?? 5;
-      final maxFiles = configuredMaxFiles.clamp(1, 5);
-      if (selectedFiles.length > maxFiles) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Maksimal $maxFiles lampiran untuk tugas ini.'),
-          ),
-        );
-        return;
-      }
-
-      final configuredMaxBytes =
-          (widget.assignment['maxAttachmentSizeBytes'] as num?)?.toInt() ??
-          2 * 1024 * 1024;
-      final maxBytes = configuredMaxBytes.clamp(1024 * 1024, 5 * 1024 * 1024);
-      final selectedSizes = <PlatformFile, int>{};
-      for (final file in selectedFiles) {
-        final fileSize = file.lengthSync() ?? await file.length();
-        if (!mounted) {
-          return;
-        }
-        if (fileSize == null || fileSize <= 0) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Ukuran file ${file.name} tidak dapat dibaca.'),
-            ),
-          );
-          return;
-        }
-        if (fileSize > maxBytes) {
-          final maxMb = (maxBytes / (1024 * 1024)).toStringAsFixed(0);
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('${file.name} melebihi batas $maxMb MB per file.'),
-            ),
-          );
-          return;
-        }
-        selectedSizes[file] = fileSize;
-      }
-
-      setState(() {
-        _pickedAttachments = selectedFiles;
-        _pickedAttachmentSizes
-          ..clear()
-          ..addAll(selectedSizes);
-      });
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('File tidak dapat dipilih: $error')),
-        );
-      }
-    }
-  }
-
   Future<void> _submit() async {
-    if (_saving) {
-      return;
-    }
+    if (_saving) return;
     setState(() => _saving = true);
     try {
       await BackendService.submitAssignment(
         assignment: widget.assignment,
         answerText: _answerController.text,
-        attachments: _pickedAttachments,
       );
-      if (!mounted) {
-        return;
-      }
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Jawaban tugas berhasil dikirim.')),
       );
     } catch (error) {
-      if (!mounted) {
-        return;
-      }
+      if (!mounted) return;
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('Gagal mengirim tugas: $error')));
     } finally {
-      if (mounted) {
-        setState(() => _saving = false);
-      }
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -298,29 +206,6 @@ class _AssignmentDetailState extends State<_AssignmentDetail> {
                         Text('Nilai: ${submission!['grade']}'),
                       if (submission?['feedback'] != null)
                         Text('Catatan guru: ${submission!['feedback']}'),
-                      if ((submission?['attachments'] as List? ?? const [])
-                          .isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        const Text(
-                          'Lampiran terkirim',
-                          style: TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                        ...((submission!['attachments'] as List)
-                            .whereType<Map>()
-                            .map(
-                              (item) => ListTile(
-                                dense: true,
-                                contentPadding: EdgeInsets.zero,
-                                leading: const Icon(Icons.attach_file),
-                                title: Text(
-                                  item['name']?.toString() ?? 'Lampiran',
-                                ),
-                                subtitle: Text(
-                                  '${(((item['sizeBytes'] as num?)?.toInt() ?? 0) / (1024 * 1024)).toStringAsFixed(2)} MB',
-                                ),
-                              ),
-                            )),
-                      ],
                       const SizedBox(height: 8),
                       TextField(
                         controller: _answerController,
@@ -331,56 +216,6 @@ class _AssignmentDetailState extends State<_AssignmentDetail> {
                           labelText: 'Jawaban / isi tugas',
                           alignLabelWithHint: true,
                           border: OutlineInputBorder(),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: OutlinedButton.icon(
-                          onPressed: isPastDue || _saving
-                              ? null
-                              : _pickAttachments,
-                          icon: const Icon(Icons.attach_file),
-                          label: Text(
-                            'Lampirkan file (${_pickedAttachments.length}/${(widget.assignment['maxAttachments'] as num?)?.toInt() ?? 5})',
-                          ),
-                        ),
-                      ),
-                      if (_pickedAttachments.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        ..._pickedAttachments.map(
-                          (file) => ListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            leading: const Icon(
-                              Icons.insert_drive_file_outlined,
-                            ),
-                            title: Text(
-                              file.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            subtitle: Text(
-                              '${((_pickedAttachmentSizes[file] ?? 0) / (1024 * 1024)).toStringAsFixed(2)} MB',
-                            ),
-                            trailing: IconButton(
-                              tooltip: 'Hapus lampiran',
-                              onPressed: _saving
-                                  ? null
-                                  : () => setState(() {
-                                      _pickedAttachments.remove(file);
-                                      _pickedAttachmentSizes.remove(file);
-                                    }),
-                              icon: const Icon(Icons.close),
-                            ),
-                          ),
-                        ),
-                      ],
-                      Text(
-                        'Format: PDF, DOC, DOCX, JPG, JPEG, PNG. Batas per file: ${(((widget.assignment['maxAttachmentSizeBytes'] as num?)?.toInt() ?? 2 * 1024 * 1024) / (1024 * 1024)).toStringAsFixed(1)} MB. Maksimal ${(widget.assignment['maxAttachments'] as num?)?.toInt() ?? 5} file.',
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: Colors.black54,
                         ),
                       ),
                       const SizedBox(height: 12),
@@ -399,6 +234,10 @@ class _AssignmentDetailState extends State<_AssignmentDetail> {
                           isPastDue ? 'Tenggat berakhir' : 'Kirim jawaban',
                         ),
                       ),
+                      const Text(
+                        'Pengumpulan saat ini berupa jawaban teks. Lampiran file belum diaktifkan.',
+                        style: TextStyle(fontSize: 11, color: Colors.black54),
+                      ),
                     ],
                   );
                 },
@@ -412,18 +251,12 @@ class _AssignmentDetailState extends State<_AssignmentDetail> {
 }
 
 class _NotificationList extends StatelessWidget {
-  const _NotificationList({required this.schoolCode, required this.className});
-
-  final String schoolCode;
-  final String className;
+  const _NotificationList();
 
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: BackendService.watchStudentNotifications(
-        schoolCode: schoolCode,
-        className: className,
-      ),
+      stream: BackendService.watchStudentNotifications(),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return _LoadMessage(
@@ -466,23 +299,14 @@ class _NotificationList extends StatelessWidget {
 }
 
 class _DiscussionRoomList extends StatelessWidget {
-  const _DiscussionRoomList({
-    required this.schoolCode,
-    required this.className,
-    required this.profile,
-  });
+  const _DiscussionRoomList({required this.profile});
 
-  final String schoolCode;
-  final String className;
   final Map<String, dynamic> profile;
 
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: BackendService.watchStudentDiscussionRooms(
-        schoolCode: schoolCode,
-        className: className,
-      ),
+      stream: BackendService.watchStudentDiscussionRooms(),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return _LoadMessage(
@@ -560,30 +384,22 @@ class _DiscussionRoomPageState extends State<_DiscussionRoomPage> {
   }
 
   Future<void> _send() async {
-    if (_sending || _messageController.text.trim().isEmpty) {
-      return;
-    }
+    if (_sending || _messageController.text.trim().isEmpty) return;
     setState(() => _sending = true);
     try {
       await BackendService.sendDiscussionMessage(
         roomId: widget.roomId,
         message: _messageController.text,
       );
-      if (!mounted) {
-        return;
-      }
+      if (!mounted) return;
       _messageController.clear();
     } catch (error) {
-      if (!mounted) {
-        return;
-      }
+      if (!mounted) return;
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('Pesan gagal dikirim: $error')));
     } finally {
-      if (mounted) {
-        setState(() => _sending = false);
-      }
+      if (mounted) setState(() => _sending = false);
     }
   }
 
@@ -715,15 +531,9 @@ class _LoadMessage extends StatelessWidget {
 
 String _formatDate(dynamic value) {
   DateTime? date;
-  if (value is Timestamp) {
-    date = value.toDate();
-  }
-  if (value is DateTime) {
-    date = value;
-  }
-  if (date == null) {
-    return 'Belum ditentukan';
-  }
+  if (value is Timestamp) date = value.toDate();
+  if (value is DateTime) date = value;
+  if (date == null) return 'Belum ditentukan';
   final local = date.toLocal();
   final day = local.day.toString().padLeft(2, '0');
   final month = local.month.toString().padLeft(2, '0');
