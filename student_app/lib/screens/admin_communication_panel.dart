@@ -52,7 +52,9 @@ class _AssignmentAdminTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final schoolCode = profile['school_code']?.toString() ?? '';
+    final schoolCode = (profile['school_code']?.toString() ?? '')
+        .trim()
+        .toUpperCase();
     final role = profile['role']?.toString() ?? '';
     final subjects = List<String>.from(profile['subjects'] ?? const []);
     return SingleChildScrollView(
@@ -60,7 +62,10 @@ class _AssignmentAdminTab extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const _AdminContentForm(kind: _AdminContentKind.assignment),
+          _AdminContentForm(
+            kind: _AdminContentKind.assignment,
+            schoolCode: schoolCode,
+          ),
           const SizedBox(height: 18),
           const Text(
             'Penugasan yang diterbitkan',
@@ -387,7 +392,9 @@ class _NotificationAdminTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final schoolCode = profile['school_code']?.toString() ?? '';
+    final schoolCode = (profile['school_code']?.toString() ?? '')
+        .trim()
+        .toUpperCase();
     final role = profile['role']?.toString() ?? '';
     final subjects = List<String>.from(profile['subjects'] ?? const []);
     return SingleChildScrollView(
@@ -395,7 +402,10 @@ class _NotificationAdminTab extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const _AdminContentForm(kind: _AdminContentKind.notification),
+          _AdminContentForm(
+            kind: _AdminContentKind.notification,
+            schoolCode: schoolCode,
+          ),
           const SizedBox(height: 18),
           const Text(
             'Notifikasi yang diterbitkan',
@@ -455,7 +465,9 @@ class _DiscussionAdminTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final schoolCode = profile['school_code']?.toString() ?? '';
+    final schoolCode = (profile['school_code']?.toString() ?? '')
+        .trim()
+        .toUpperCase();
     final role = profile['role']?.toString() ?? '';
     final subjects = List<String>.from(profile['subjects'] ?? const []);
     return SingleChildScrollView(
@@ -463,7 +475,10 @@ class _DiscussionAdminTab extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const _AdminContentForm(kind: _AdminContentKind.discussion),
+          _AdminContentForm(
+            kind: _AdminContentKind.discussion,
+            schoolCode: schoolCode,
+          ),
           const SizedBox(height: 18),
           const Text(
             'Ruang diskusi',
@@ -675,9 +690,10 @@ class _StaffDiscussionPageState extends State<_StaffDiscussionPage> {
 }
 
 class _AdminContentForm extends StatefulWidget {
-  const _AdminContentForm({required this.kind});
+  const _AdminContentForm({required this.kind, required this.schoolCode});
 
   final _AdminContentKind kind;
+  final String schoolCode;
 
   @override
   State<_AdminContentForm> createState() => _AdminContentFormState();
@@ -731,6 +747,7 @@ class _AdminContentFormState extends State<_AdminContentForm> {
       switch (widget.kind) {
         case _AdminContentKind.assignment:
           await BackendService.createAssignment(
+            schoolCode: widget.schoolCode,
             title: _titleController.text,
             description: _descriptionController.text,
             subject: _subjectController.text,
@@ -748,6 +765,7 @@ class _AdminContentFormState extends State<_AdminContentForm> {
           break;
         case _AdminContentKind.notification:
           await BackendService.createStudentNotification(
+            schoolCode: widget.schoolCode,
             title: _titleController.text,
             message: _descriptionController.text,
             subject: _subjectController.text,
@@ -756,6 +774,7 @@ class _AdminContentFormState extends State<_AdminContentForm> {
           break;
         case _AdminContentKind.discussion:
           await BackendService.createDiscussionRoom(
+            schoolCode: widget.schoolCode,
             title: _titleController.text,
             description: _descriptionController.text,
             subject: _subjectController.text,

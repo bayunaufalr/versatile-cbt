@@ -1,5 +1,5 @@
 {
   "latestVersion": "2.3.0",
-  "latestBuildNumber": 36,
-  "releaseNotes": "Versatile CBT 2.3.0+36: navigasi siswa dan perbaikan akses Firestore."
+  "latestBuildNumber": 37,
+  "releaseNotes": "Versatile CBT 2.3.0+37: penyelarasan konteks sekolah untuk penugasan, notifikasi, dan ruang diskusi."
 }

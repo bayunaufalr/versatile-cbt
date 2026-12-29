@@ -967,7 +967,9 @@ class BackendService {
     return classes;
   }
 
-  static Future<Map<String, dynamic>> _currentStaffProfile() async {
+  static Future<Map<String, dynamic>> _currentStaffProfile({
+    String? requestedSchoolCode,
+  }) async {
     final user = _auth.currentUser;
     if (user == null) throw StateError('Sesi login sudah berakhir.');
     final snapshot = await _db.collection('users').doc(user.uid).get();
@@ -983,22 +985,54 @@ class BackendService {
         'Hanya guru atau Administrator yang dapat mengelola konten.',
       );
     }
+
+    final requestedCode = (requestedSchoolCode ?? '').trim().toUpperCase();
+    final storedCode = (data['schoolCode']?.toString() ?? '')
+        .trim()
+        .toUpperCase();
     final profile = {'uid': user.uid, ...data};
+
     if (data['role'] == 'platform_admin') {
-      final activeSchoolCode = (_activePlatformSchoolCode ?? '')
-          .trim()
-          .toUpperCase();
+      // Gunakan tenant yang benar-benar sedang ditampilkan di halaman admin.
+      // Cache login hanya menjadi cadangan ketika pemanggil lama tidak mengirim kode.
+      final activeSchoolCode = requestedCode.isNotEmpty
+          ? requestedCode
+          : (_activePlatformSchoolCode ?? '').trim().toUpperCase();
       if (activeSchoolCode.isEmpty) {
         throw StateError(
-          'Masukkan kode sekolah untuk memilih tenant yang dikelola.',
+          'Kode sekolah aktif tidak tersedia. Pilih sekolah yang dikelola lalu coba lagi.',
+        );
+      }
+      final schoolSnapshot = await _db
+          .collection('schools')
+          .doc(activeSchoolCode)
+          .get();
+      final schoolData = schoolSnapshot.data();
+      if (schoolData == null || schoolData['isActive'] == false) {
+        throw StateError(
+          'Sekolah $activeSchoolCode tidak ditemukan atau sedang dinonaktifkan.',
         );
       }
       profile['schoolCode'] = activeSchoolCode;
+    } else {
+      if (storedCode.isEmpty) {
+        throw StateError(
+          'Kode sekolah pada profil administrator tidak tersedia.',
+        );
+      }
+      if (requestedCode.isNotEmpty && requestedCode != storedCode) {
+        throw StateError(
+          'Kode sekolah halaman tidak cocok dengan sekolah pada akun yang login.',
+        );
+      }
+      profile['schoolCode'] = storedCode;
     }
+
     return profile;
   }
 
   static Future<void> createAssignment({
+    String? schoolCode,
     required String title,
     required String description,
     required String subject,
@@ -1006,7 +1040,7 @@ class BackendService {
     required DateTime dueAt,
     int maxAttachmentSizeBytes = 2 * 1024 * 1024,
   }) async {
-    final profile = await _currentStaffProfile();
+    final profile = await _currentStaffProfile(requestedSchoolCode: schoolCode);
     final normalizedSubject = subject.trim();
     final subjects = List<String>.from(profile['subjects'] ?? const []);
     if (profile['role'] == 'teacher' && !subjects.contains(normalizedSubject)) {
@@ -1033,12 +1067,13 @@ class BackendService {
   }
 
   static Future<void> createStudentNotification({
+    String? schoolCode,
     required String title,
     required String message,
     required String subject,
     required String targetClasses,
   }) async {
-    final profile = await _currentStaffProfile();
+    final profile = await _currentStaffProfile(requestedSchoolCode: schoolCode);
     final normalizedSubject = subject.trim();
     final subjects = List<String>.from(profile['subjects'] ?? const []);
     if (profile['role'] == 'teacher' && !subjects.contains(normalizedSubject)) {
@@ -1058,12 +1093,13 @@ class BackendService {
   }
 
   static Future<void> createDiscussionRoom({
+    String? schoolCode,
     required String title,
     required String description,
     required String subject,
     required String targetClasses,
   }) async {
-    final profile = await _currentStaffProfile();
+    final profile = await _currentStaffProfile(requestedSchoolCode: schoolCode);
     final normalizedSubject = subject.trim();
     final subjects = List<String>.from(profile['subjects'] ?? const []);
     if (profile['role'] == 'teacher' && !subjects.contains(normalizedSubject)) {
@@ -1391,9 +1427,13 @@ class BackendService {
     required String role,
     required List<String> subjects,
   }) {
+    final normalizedSchoolCode = schoolCode.trim().toUpperCase();
+    if (normalizedSchoolCode.isEmpty) {
+      throw ArgumentError('Kode sekolah untuk memuat konten belum tersedia.');
+    }
     Query<Map<String, dynamic>> query = _db
         .collection(collection)
-        .where('schoolCode', isEqualTo: schoolCode);
+        .where('schoolCode', isEqualTo: normalizedSchoolCode);
     if (role == 'teacher') {
       final permitted = subjects
           .map((item) => item.trim())
